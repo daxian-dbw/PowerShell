@@ -50,9 +50,9 @@ mcp-servers:
     container: ghcr.io/github/gh-aw-node@sha256:8735428c2d4e602f90781ba0c571c400e8ff93c7ee1508a75d71f87e34e415cc
     entrypoint: node
     mounts:
-      - "${{ github.workspace }}:${{ github.workspace }}:ro"
+      - "${{ github.workspace }}/tools/issue-maintainer:${{ github.workspace }}/tools/issue-maintainer:ro"
       - /tmp/gh-aw/agent/intake:/tmp/gh-aw/agent/intake:ro
-    args:
+    entrypointArgs:
       - "${{ github.workspace }}/tools/issue-maintainer/monitor-source.mjs"
       - /tmp/gh-aw/agent/intake/monitor-input.json
     env:

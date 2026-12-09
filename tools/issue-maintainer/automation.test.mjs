@@ -740,6 +740,54 @@ test('publication replay only recognizes trusted bot markers', async () => {
 
 const workflow = name => readFileSync(new URL(`../../.github/workflows/${name}.lock.yml`, import.meta.url), 'utf8');
 const job = (lock, name) => lock.slice(lock.indexOf(`\n  ${name}:`) + 1).split(/\n  [\w-]+:\r?\n/)[0];
+test('compiled source container uses entrypoint arguments after the image', () => {
+    const agent = job(workflow('issue-monitor'), 'agent');
+    const source = JSON.parse(agent.match(/"monitor-source": (\{[\s\S]*?\}),\s*"safeoutputs":/)[1]
+        .replace(/\\\$/g, '$'));
+    assert.equal(source.entrypoint, 'node');
+    assert.ok(!source.args?.length, 'Source script arguments must not be Docker runtime arguments');
+    assert.equal(source.entrypointArgs.length, 2);
+    assert.match(source.entrypointArgs[0], /\/tools\/issue-maintainer\/monitor-source\.mjs$/);
+    assert.equal(source.entrypointArgs[1], '/tmp/gh-aw/agent/intake/monitor-input.json');
+});
+
+test('compiled source mounts stay read-only without restricting the safeoutputs workspace mount', () => {
+    const agent = job(workflow('issue-monitor'), 'agent');
+    const source = JSON.parse(agent.match(/"monitor-source": (\{[\s\S]*?\}),\s*"safeoutputs":/)[1]
+        .replace(/\\\$/g, '$'));
+    const [codeMount, intakeMount] = source.mounts;
+    const [hostCode, containerCode, mode] = codeMount.split(':');
+    assert.equal(mode, 'ro');
+    assert.equal(hostCode, containerCode);
+    assert.match(hostCode, /\/tools\/issue-maintainer$/);
+    assert.equal(source.entrypointArgs[0], `${containerCode}/monitor-source.mjs`);
+    assert.equal(intakeMount, '/tmp/gh-aw/agent/intake:/tmp/gh-aw/agent/intake:ro');
+    const allowlist = agent.match(/export MCP_GATEWAY_ALLOWED_MOUNT_ROOTS="([^"]+)"/)[1];
+    assert.ok(allowlist.includes(`${hostCode}:ro`));
+    const workspace = hostCode.slice(0, -'/tools/issue-maintainer'.length);
+    assert.ok(!allowlist.includes(`${workspace}:ro`), 'Source policy must not make the entire workspace read-only');
+    assert.ok(allowlist.includes('${GITHUB_WORKSPACE}:rw'));
+});
+
+test('source service starts over stdio and registers its read-only tools', async t => {
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+    const input = join(workspace(t), 'monitor-input.json');
+    writeFileSync(input, JSON.stringify(manifest()));
+    const client = new Client({ name: 'monitor-startup-test', version: '1.0.0' });
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: [fileURLToPath(new URL('./monitor-source.mjs', import.meta.url)), input],
+        env: {
+            GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: '123', GITHUB_SERVER_URL: 'https://github.com',
+        },
+    }), { timeout: 10000 });
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map(tool => tool.name).sort(),
+        ['known_duplicate', 'load_issue', 'read_candidate', 'search_candidates']);
+});
+
 test('compiled monitor pins the SDK driver, disables screening, and publishes only once after assessment', () => {
     const lock = workflow('issue-monitor');
     const metadata = JSON.parse(lock.match(/^# gh-aw-metadata: (.+)$/m)[1]);
