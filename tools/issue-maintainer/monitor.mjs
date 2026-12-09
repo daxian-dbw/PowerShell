@@ -8,10 +8,9 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { api, attribution, context, postOnce } from './github.mjs';
 import { duplicateLabel, limits, validateDecision, validateManifest } from './monitor-contract.mjs';
-import { sendTeams } from './teams.mjs';
 
 const day = 86400000;
-const maxTeamsPayloadBytes = 24 * 1024;
+const maxDigestCommentBytes = 60 * 1024;
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 const keptOpen = issue => issue.labels.some(label => ['KeepOpen', 'Keep Open'].includes(label.name ?? label));
 const display = value => value.replace(/@/g, '(at)').replace(/https?:\/\/\S+/gi, '[link omitted]')
@@ -64,7 +63,8 @@ export function selectIssues(issues, window, completed = {}, ignoreCompleted = f
         .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.number - a.number);
 }
 
-export async function prepare(window, request = api, ledger = completedLedger(context().repository), ignoreCompleted = false) {
+export async function prepare(window, request = api, ledger = completedLedger(context().repository),
+    ignoreCompleted = false, alertsIssue = '') {
     const { repository } = context();
     const now = Date.now();
     const recent = new Map();
@@ -87,6 +87,7 @@ export async function prepare(window, request = api, ledger = completedLedger(co
         schemaVersion: 1, repository, runId: process.env.GITHUB_RUN_ID,
         startedAt: new Date(now).toISOString(), window, duplicateSince: new Date(now - 21 * day).toISOString(),
         issues: selectIssues([...recent.values()], window, ledger.completed, ignoreCompleted)
+            .filter(issue => String(issue.number) !== alertsIssue)
             .map(({ number, created_at }) => ({ number, created_at })),
     };
 }
@@ -191,20 +192,29 @@ export async function apply(manifest, load, request = api, ledger = completedLed
 }
 
 export function digest(result) {
-    const lines = [`PowerShell issue monitor: ${result.runUrl}`];
+    const lines = [`## PowerShell issue monitor\n\n[View workflow run](${result.runUrl})`];
+    const issues = new Map();
+    const issueLink = number => `[#${number}](https://github.com/${result.repository}/issues/${number})`;
     for (const action of result.actions) {
-        lines.push(`Issue: https://github.com/${result.repository}/issues/${action.issue}`);
+        if (!issues.has(action.issue)) {
+            issues.set(action.issue, []);
+        }
+        const details = issues.get(action.issue);
         if (action.duplicate) {
-            lines.push(`Potential duplicate of ${action.duplicate.matches.map(match =>
-                `https://github.com/${result.repository}/issues/${match.issue}`).join(', ')}: ${display(action.duplicate.summary)}`);
+            details.push(`Potential duplicate of ${action.duplicate.matches.map(match =>
+                issueLink(match.issue)).join(', ')}: ${display(action.duplicate.summary)}`);
         }
         if (action.regression) {
-            lines.push(`Reported regression (${action.regression.versions.join(', ') || 'version unclear/outside 7.6/7.7'}): `
+            details.push(`Reported regression (${action.regression.versions.join(', ') || 'version unclear/outside 7.6/7.7'}): `
                 + `${display(action.regression.summary)}. Not independently reproduced.`);
         }
         if (action.spam) {
-            lines.push('Closed as unmistakably unrelated promotion/scam.');
+            details.push('Closed as unmistakably unrelated promotion/scam.');
         }
+    }
+    if (issues.size) {
+        lines.push(Array.from(issues, ([number, details]) =>
+            `- ${issueLink(number)}: ${details.join(' ')}`).join('\n'));
     }
     if (result.errors.length) {
         lines.push(`${result.errors.length} issue(s) failed; inspect the run summary.`);
@@ -212,29 +222,35 @@ export function digest(result) {
     return lines.join('\n\n').replace(/@/g, '(at)');
 }
 
-export async function notify(result, webhook, send = sendTeams, wait = delay) {
-    assert.equal(result.repository, context().repository);
+export async function notify(result, alertsIssue, request = api, wait = delay) {
+    const { repository, runUrl } = context();
+    assert.equal(result.repository, repository);
+    assert.equal(result.runUrl, runUrl);
     if (!result.actions.length) {
         return;
     }
-    const payload = { text: digest(result) };
+    assert.match(alertsIssue ?? '', /^[1-9]\d*$/, 'Set ISSUE_MONITOR_ALERTS_ISSUE to the dedicated issue number');
+    assert.ok(Number.isSafeInteger(Number(alertsIssue)), 'Invalid alerts issue number');
+    const target = await request(`/repos/${repository}/issues/${alertsIssue}`);
+    assert.ok(target.number === Number(alertsIssue) && !target.pull_request, 'Digest destination must be an issue');
+    let body = digest(result);
     let included = result.actions.length;
-    while (Buffer.byteLength(JSON.stringify(payload), 'utf8') > maxTeamsPayloadBytes) {
-        assert.ok(included > 0, 'Teams digest metadata exceeds the payload limit');
+    while (Buffer.byteLength(body, 'utf8') > maxDigestCommentBytes) {
+        assert.ok(included > 0, 'Digest metadata exceeds the comment limit');
         included--;
-        payload.text = `${digest({ ...result, actions: result.actions.slice(0, included) })}\n\n`
+        body = `${digest({ ...result, actions: result.actions.slice(0, included) })}\n\n`
             + `${result.actions.length - included} additional finding(s) omitted. `
             + "See monitor-digest.md in this run's issue-monitor-results artifact for the full digest.";
     }
     for (let attempt = 1; ; attempt++) {
         try {
-            await send(payload, webhook);
+            await request(`/repos/${repository}/issues/${alertsIssue}/comments`, 'POST', { body });
             return;
         } catch (error) {
             if (attempt === 3) {
                 throw error;
             }
-            console.error(`Teams delivery attempt ${attempt} failed; retrying.`);
+            console.error(`Digest publication attempt ${attempt} failed; retrying.`);
             await wait(attempt * 2000);
         }
     }
@@ -246,7 +262,7 @@ async function main() {
             existsSync('monitor-completed.json') ? readFileSync('monitor-completed.json', 'utf8') : undefined);
         writeFileSync('monitor-completed.json', JSON.stringify(ledger, null, 2));
         const manifest = await prepare(sweepWindow(process.env.SWEEP_SINCE, process.env.SWEEP_UNTIL),
-            api, ledger, process.env.IGNORE_COMPLETED === 'true');
+            api, ledger, process.env.IGNORE_COMPLETED === 'true', process.env.ISSUE_MONITOR_ALERTS_ISSUE);
         writeFileSync('monitor-input.json', JSON.stringify(manifest, null, 2));
     } else if (process.argv[2] === 'apply') {
         const manifest = read('monitor-input.json');
@@ -272,7 +288,7 @@ async function main() {
         console.log(summary);
         process.exitCode = result.errors.length ? 1 : 0;
     } else if (process.argv[2] === 'notify') {
-        await notify(read('monitor-results.json'), process.env.TEAMS_WEBHOOK_URL);
+        await notify(read('monitor-results.json'), process.env.ISSUE_MONITOR_ALERTS_ISSUE);
     } else {
         throw new Error('Expected prepare, apply, or notify');
     }

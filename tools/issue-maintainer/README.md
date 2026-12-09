@@ -3,7 +3,7 @@
 > **Implementation status:** The sequential SDK monitor and JSON-file handoff
 > are implemented. A local fixture verifies structured requests and controlled
 > tool calls through CLI 1.0.105 / SDK 1.0.28. Hosted Actions, live model judgments,
-> and Teams delivery still require fork validation.
+> and workflow-authored digest forwarding to Teams still require fork validation.
 
 Two agentic workflows operate on the **hosting repository**. Test them in a fork
 with test issues before deploying upstream. A fork neither receives upstream
@@ -11,7 +11,7 @@ comment events nor gains permission to change upstream issues.
 
 | Workflow | Trigger | Work and external effects |
 | --- | --- | --- |
-| Issue monitor | 05:17 and 17:17 UTC daily, or manual dispatch | Shallow intake; potential-duplicate comments, reported-regression labels, unmistakable-spam closure; short Teams alerts |
+| Issue monitor | 05:17 and 17:17 UTC daily, or manual dispatch | Shallow intake; potential-duplicate comments, reported-regression labels, unmistakable-spam closure; digest comments on a dedicated alerts issue |
 | Issue investigator | A maintainer's `/issue-investigate` issue comment | Read-only source/test/history and online documentation analysis; a plain-language public investigation report |
 
 Neither agent edits source, opens PRs, assigns people, or automatically closes
@@ -34,11 +34,12 @@ explicitly permitted writes.
 ## Scheduled monitor
 
 Each run selects **open issues created within the preceding 48 hours**,
-newest first, skipping issues in a small **completed-issue ledger**. Twice-daily
+newest first, skipping the configured alerts issue and issues in a small
+**completed-issue ledger**. Twice-daily
 sweeps overlap to retry unfinished issues without normally repeating successful
 checks. Existing bot comments, labels, and closed state prevent normal repeated
 actions when retries are necessary. Every eligible reassessment starts from
-current GitHub data; the completion ledger is the only cross-run bookkeeping.
+current GitHub data; the completion ledger is the only cross-run assessment bookkeeping.
 Closed issues remain eligible **duplicate targets**, not new action targets.
 
 The job sequence is:
@@ -51,7 +52,8 @@ Intake: newest-first issue manifest; restore completion ledger
        -> write that issue's decision.json and snapshot.json
   -> Upload all available issue folders as one assessment artifact
   -> Publisher: process every issue independently in one job; save results/ledger
-  -> Notification: send one bounded Teams digest
+  -> Notification: post one bounded digest comment to the alerts issue
+       -> GitHub app subscription forwards the comment to Teams
 ```
 
 The controller uses a custom gh-aw SDK driver with **Copilot CLI
@@ -84,7 +86,7 @@ the regression check. An incomplete check stops the sequence and leaves the
 issue for retry; it is not treated as a negative finding.
 
 After a negative spam check, an already-known duplicate stops before duplicate
-search or regression, without another comment or Teams alert. The controller
+search or regression, without another comment or digest entry. The controller
 recognizes the captured `Resolution-Duplicate` label or verifies a duplicate
 confirmation from a repository writer/maintainer/admin; this monitor's marked bot
 comment also qualifies. Reporter claims alone do not qualify. The final result is
@@ -154,9 +156,9 @@ comparison or retry caused by intervening edits.
   behavior becoming incorrect. Apply only `7.6-regression` / `7.7-regression`,
   according to the **reported failing** versions (including preview/RC), never
   the working baseline. Apply both when both are explicitly affected. An unclear
-  or other version gets a Teams heads-up without a guessed label. This does not
+  or other version gets a digest entry without a guessed label. This does not
   mean the regression was independently reproduced. A completed assessment
-  enters the ledger even when no release label can be applied; Teams delivery
+  enters the ledger even when no release label can be applied; digest delivery
   remains best-effort.
 - **Spam:** unmistakably unrelated advertising, scams, or promotional content,
   backed by an exact quote and specific reason. Close as not planned with a short
@@ -172,12 +174,12 @@ These checks cannot prove the model's semantic judgment; evaluate actual
 decisions before enabling upstream.
 
 One trusted publisher runs after all assessments; assessment sessions never
-publish. Only that monitor job has `issues: write`. It has neither the Copilot
-inference credential nor the Teams secret. It consumes the assessment data files.
+publish. That job has `issues: write` and no Copilot inference credential.
+It consumes the assessment data files.
 No AI screening is performed for this monitor handoff; schema and evidence checks
 do not eliminate misclassification or prompt-injection risk. The investigator
 uses safe-output publication with explicit successful threat detection.
-Notifications run in another job with no issue-write token or AI credentials.
+Notifications run in another trusted job with `issues: write` and no AI credentials.
 One digest identifies new duplicate comments, added regression labels, spam
 closures, and report-only regressions. It does not forward raw issue output or
 spam links. Already-present labels/comments do not produce another action alert.
@@ -196,7 +198,8 @@ The ledger contains only issue IDs and creation timestamps, scoped to the hostin
 repository. It is restored/saved through a best-effort GitHub Actions cache.
 Cache misses, eviction, invalid contents, or cache-service failures cause checks
 to repeat, not monitoring to stop. Entries older than 30 days are pruned. Later
-edits do **not** invalidate completion. Teams delivery does **not** gate completion.
+edits do **not** invalidate completion. Digest publication and Teams forwarding
+do **not** gate completion.
 No labels are added just to track whether an issue has been checked.
 
 If fetching an issue's comments fails, the assessment controller writes an
@@ -222,27 +225,48 @@ to the trusted publisher, not the agent. Artifacts default to 14-day retention;
 repository/gh-aw settings may override it. Future sweeps restore the cache, not
 artifact history.
 
+### Digest notifications
+
 The notification job runs even after per-issue publication failures when results
-were uploaded. It makes up to three attempts to send one digest, waiting two and
-then four seconds between failures. If delivery still
-fails, the job fails; download the digest for manual delivery. A later sweep does
-not automatically retry that digest. No new actions/findings means no Teams call.
-The serialized JSON payload is capped at 24 KiB, leaving headroom below Teams'
-approximately 28 KB message limit. Oversized digests omit whole findings and
-include an omitted count and directions to the full artifact; the run link and
-error count remain. UTF-8 and JSON escaping count toward the cap. The retained
-digest is not truncated.
+were uploaded. It uses `GITHUB_TOKEN` with `issues: write` to post a new comment
+on the same-repository issue configured by the Actions repository variable
+`ISSUE_MONITOR_ALERTS_ISSUE` (a positive issue number, not a URL). The destination
+must be an issue, not a pull request; a closed or locked issue is allowed.
+No new actions/findings means no comment or notification API call.
+
+Each digest has one bullet per issue with clickable issue numbers, linked
+duplicate targets, concise summaries/actions, and a workflow-run link. Bullets
+use single newlines. Summaries escape Markdown, suppress mentions, and omit
+reporter-supplied URLs. The comment is capped at
+60 KiB of UTF-8 text. Oversized digests omit whole findings and include an omitted
+count and directions to the full artifact; the run link and error count remain.
+The retained `monitor-digest.md` is not truncated.
+
+Publication makes up to three attempts, waiting two and four seconds between
+failures. Each attempt posts directly without reading comment history.
+Retries after a lost response and rerunning notification can post duplicate
+digests and trigger duplicate Teams notifications.
+If publication still fails, the notification job fails; rerun that job or download
+the digest for manual posting. A later sweep does not automatically retry it.
+
+The GitHub app in Teams forwards comments on issues carrying the configured
+subscription label. It controls the Teams card layout and may abbreviate a long
+digest; the complete posted comment remains on GitHub. All comments on that
+issue, including human maintainer replies, qualify for forwarding. Lock the
+conversation to prevent outside contributors from commenting; repository owners
+and collaborators with sufficient access can still comment. Maintainers can
+also subscribe directly to the issue for GitHub/email notifications.
 
 Artifact names are stable within each run, so **Re-run failed jobs** can reuse a
-successful producer's artifact. Retrying notification may duplicate delivery if
-an earlier response was lost. Rerunning publication rebuilds and overwrites that
+successful producer's artifact. There is no exactly-once notification guarantee.
+Rerunning publication rebuilds and overwrites that
 run's results; download an earlier digest first if needed. A fresh sweep is
 preferable when an operator wants to assess newer issue content.
 
 The intentional tradeoff is simpler operation, not perfect recovery: an accepted
-GitHub write with a lost response, a killed job, or failed Teams delivery can
-leave a missed alert. HTTP acceptance is not proof of Teams channel delivery;
-inspect flow history. If an issue is reassessed (through retries, cache loss, or
+GitHub write with a lost response, a killed job, or failed digest publication can
+leave a missed alert. A posted comment is not proof of Teams channel delivery;
+inspect the channel and GitHub app subscription. If an issue is reassessed (through retries, cache loss, or
 manual override), removing its bot comment/label can allow the action again.
 No exactly-once guarantee is made.
 
@@ -262,8 +286,7 @@ issues from the saved completion set; successful ones are recorded again.
 Invalid dates, reversed ranges, and future end times fail visibly.
 The duplicate-target cutoff remains 21 days before the current sweep, even for
 historical intake. Only unfinished issues are reconsidered automatically while
-they remain in the selected creation-time window. A protected notification
-environment awaiting approval stalls the serialized run; staff it accordingly.
+they remain in the selected creation-time window.
 
 ## Maintainer-requested investigation
 
@@ -304,7 +327,7 @@ not fabricate a citation or enable more tools.
 The public report explains what was found, supporting source/documentation links,
 uncertainty, and the next step. It explicitly states that no repro was executed
 and distinguishes a likely cause from a verified one. Investigation does not
-label/close issues or send Teams messages.
+label/close issues or publish digests.
 
 ## Deployment
 
@@ -314,27 +337,49 @@ label/close issues or send Teams messages.
    source-service container and pinned dependencies as part of the deployment.
 2. Configure `COPILOT_GITHUB_TOKEN` per the
    [gh-aw authentication reference](https://github.github.com/gh-aw/reference/auth/).
-   No GitHub write credentials or Teams webhook belong in the agent prompt.
+   No GitHub write credentials belong in the agent prompt.
    Avoid broad optional `GH_AW_GITHUB_TOKEN` overrides that would expand reads.
 3. Configure `GH_AW_DEFAULT_MAX_AI_CREDITS` and
    `GH_AW_DEFAULT_MAX_DAILY_AI_CREDITS`. A runtime timeout is not a monetary budget.
 4. Ensure the repository already has `7.6-regression` and `7.7-regression`.
-5. Create a Teams **Workflows / Power Automate** HTTPS webhook accepting a JSON
-   `text` field. Put `TEAMS_WEBHOOK_URL` in the GitHub environment
-   `issue-maintainer-notifications`, not a repository-wide copy. Restrict that
-   environment to the default branch and configure reviewers as appropriate.
-   Supported endpoints are under `*.logic.azure.com` and
-   `*.api.powerplatform.com`. Tenant authentication may need extra configuration.
-6. Deploy on the hosting repository's default branch through normal review.
+5. Create a dedicated alerts issue in the hosting repository, label it
+   `Issue-Monitor-Alerts`, and lock its conversation. Explain that it is an
+   automated feed and that follow-up belongs on the linked issues. Set the
+   Actions **repository variable** `ISSUE_MONITOR_ALERTS_ISSUE` to its number.
+   No extra notification secret or GitHub environment is required.
+6. Grant the GitHub app for Teams access to the hosting repository, add it to
+   the target Teams channel, and configure the subscription below. In a fork,
+   substitute the fork's owner/repository. The label must match the alerts issue.
+
+   ```text
+   @GitHub subscribe OWNER/REPO comments +label:"Issue-Monitor-Alerts"
+   @GitHub subscribe list features
+   ```
+
+   The channel subscription should show only `comments` and the label filter.
+   If other features are enabled, disable those you do not want, for example:
+
+   ```text
+   @GitHub unsubscribe OWNER/REPO issues pulls commits deployments releases
+   ```
+
+   These settings affect that repository's subscription in this channel, not
+   just one issue. The label filter allows comments on any issue/PR with that
+   label; reserve it for the alerts issue. Check existing subscriptions before
+   changing them. GitHub allows one required label filter per repository
+   subscription; commits and releases are not restricted by that filter.
+7. Deploy on the hosting repository's default branch through normal review.
    Enable scheduled workflows explicitly when testing in a fork. These changes
    do not configure secrets, deploy workflows, or mutate live issues locally.
-7. Test real Actions invocations on controlled fork issues and inspect Teams
-   flow history before enabling upstream. Evaluate false duplicate/spam decisions,
+8. Test real Actions invocations on controlled fork issues. Verify a
+   `github-actions[bot]` digest comment on the locked alerts issue reaches Teams.
+   Evaluate false duplicate/spam decisions,
    version attribution, prompt injection, costs, retries, and repeat comments.
 
-The compiler reports the monitor's `TEAMS_WEBHOOK_URL` dependency. It is
-restricted to the trusted protected notification job and existing validated HTTPS
-sender. The completion cache uses the SHA-pinned `actions/cache` restore/save
+The notification helper writes only to the configured same-repository issue;
+the model cannot select the destination or post the digest itself.
+See [GitHub's Teams notification configuration](https://docs.github.com/en/integrations/how-tos/teams/customize-notifications)
+for subscription details. The completion cache uses the SHA-pinned `actions/cache` restore/save
 actions; it holds no credentials or issue text. Review the generated manifest
 and cache configuration as part of deployment.
 
@@ -362,7 +407,8 @@ fixture provider, and exercises strict-schema forwarding plus the production
 controller's custom-tool dispatch. It makes no GitHub writes or live inference
 requests. Without that variable the runtime case is explicitly skipped.
 Tests do not establish live model judgment quality, Microsoft Learn MCP
-availability, hosted gateway/Actions deployment, or Teams delivery.
+availability, hosted gateway/Actions deployment, locked-issue bot publication,
+or GitHub-app forwarding to Teams.
 
 Edit Markdown workflow definitions and shared instructions, then recompile.
 Never edit generated `.lock.yml` files by hand. Review

@@ -7,7 +7,7 @@ Use the [operating guide](README.md) for setup and maintainer commands.
 file-consuming publisher, and workflow boundaries. A local fixture exercises
 strict-schema forwarding and controlled tool calls with the real pinned SDK/CLI.
 Hosted gateway wiring, real model compliance/judgment, Actions deployment, and
-Teams delivery still need controlled fork validation.
+workflow-authored digest forwarding to Teams still need controlled fork validation.
 
 ## 1. Design and scope
 
@@ -17,7 +17,7 @@ the agent supplies semantic judgments.
 
 | Path | Trigger | Agent work | External effects |
 | --- | --- | --- | --- |
-| Monitor | Twice-daily schedule or manual date-range sweep | Shallow reading of issue reports/discussion and recent duplicate searches | Potential-duplicate comments, reported-regression labels, unmistakable-spam closure, one Teams digest |
+| Monitor | Twice-daily schedule or manual date-range sweep | Shallow reading of issue reports/discussion and recent duplicate searches | Potential-duplicate comments, reported-regression labels, unmistakable-spam closure, one alerts-issue digest comment |
 | Investigator | Authorized `/issue-investigate` issue comment | Static source/history/documentation investigation | One investigation comment per command comment ID |
 
 The paths do not dispatch each other. Neither executes reported reproductions,
@@ -35,15 +35,15 @@ are assessed from scratch in the overlap. Existing bot comments, labels, and
 closed state prevent repeating normal GitHub actions on retries.
 
 The best-effort ledger holds only completed issue IDs and creation timestamps
-and is the only cross-run bookkeeping. Per-run decision artifacts carry
+and is the only cross-run assessment bookkeeping. Per-run decision artifacts carry
 assessment results to the publisher. Each new assessment starts from GitHub's
 current issue state.
 The design prioritizes avoiding incorrect actions over guaranteeing delivery of
 every alert. Recovery is a later sweep, a bounded notification retry, or a manual
 date-range run.
 
-This accepts missed alerts after failures, possible duplicate alerts after an
-ambiguous HTTP response, and missed intake during outages longer than the overlap.
+This accepts missed alerts after failures, duplicate notifications after retries
+or reruns, and missed intake during outages longer than the overlap.
 Those are explicit operational limits, not exactly-once guarantees.
 
 ## 2. Components
@@ -61,19 +61,18 @@ Paths are relative to the repository root.
 | [`.github/workflows/issue-maintainer.lock.yml`](../../.github/workflows/issue-maintainer.lock.yml) | Generated executable investigator |
 | [`.github/aw/actions-lock.json`](../../.github/aw/actions-lock.json) | Compiler action-resolution bookkeeping |
 | [`github.mjs`](github.mjs) | Repository context, REST/pagination, output approval, provenance, comment replay checks, and maintainer authorization |
-| [`monitor.mjs`](monitor.mjs) | Date-window intake, completion ledger validation/pruning, independent issue actions, per-run results/digest, and bounded Teams delivery |
+| [`monitor.mjs`](monitor.mjs) | Date-window intake, completion ledger validation/pruning, independent issue actions, per-run results/digest, and bounded alerts-issue comment publication |
 | [`monitor-assess.mjs`](monitor-assess.mjs) | Sequential SDK sessions, stage requests, controlled tools, captured evidence, and file output |
 | [`monitor-source.mjs`](monitor-source.mjs) | Read-only MCP service: issue capture, trusted duplicate recognition, bounded candidate search/read |
 | [`monitor-contract.mjs`](monitor-contract.mjs) | Shared strict schemas, identity/status checks, and exact-evidence validation |
 | [`package.json`](package.json) / [`package-lock.json`](package-lock.json) | Exact SDK/MCP dependency versions |
 | [`investigate.mjs`](investigate.mjs) | Investigation authorization and report publication entry points |
-| [`teams.mjs`](teams.mjs) | Restricted Teams Workflows HTTPS transport |
 | [`automation.test.mjs`](automation.test.mjs) | Helper tests and generated-workflow capability checks |
 | [`.gitattributes`](../../.gitattributes) | Marks lock workflows as generated for GitHub presentation |
 
 The SDK driver is limited to session orchestration, focused requests, response
 validation, controlled retrieval, and per-issue result writing. Intake,
-publication, ledger persistence, and Teams delivery remain outside the driver.
+publication, ledger persistence, and digest notification remain outside the driver.
 
 GitHub executes the `.lock.yml` files, not Markdown. Edit the authored definitions
 or shared instructions and recompile with **gh-aw v1.2.2**. Do not hand-edit locks.
@@ -86,7 +85,7 @@ skill. Monitor guidance contains no broader interactive investigation procedure.
 The investigation skill answers questions and routing requests at the needed
 depth rather than automatically requiring source analysis. Interactive responses
 remain proposals; the hosted investigator publishes only its specific
-plain-language report, without labeling, closure, or Teams permissions.
+plain-language report, without labeling, closure, or digest-publication permissions.
 
 ## 3. Monitor flow
 
@@ -100,7 +99,8 @@ flowchart TD
     F --> G["One publisher: validate files; handle each issue independently"]
     G --> H["Record confirmed actions and issue errors"]
     H --> I["Save completed IDs; upload results + digest, including partial success"]
-    I --> J["Teams: one digest, at most three delivery attempts"]
+    I --> J["Alerts issue: one digest comment per run, at most three publication attempts"]
+    J --> K["GitHub app subscription forwards comments to Teams"]
 ```
 
 The monitor hands JSON files directly from assessment to publication, without
@@ -111,6 +111,7 @@ concerns. The investigator uses a detection-gated safe-output path.
 
 - Cron is `17 5,17 * * *`: 05:17 and 17:17 UTC; GitHub may delay execution.
 - Intake runs only on the hosting repository's default branch.
+- The configured alerts issue is excluded from intake, including forced reassessment.
 - Workflow concurrency group `issue-monitor` serializes runs without cancelling
   the current run. It is not an unlimited pending-run queue.
 - Operations use `GITHUB_REPOSITORY`. Forks operate on their own issues/events,
@@ -387,7 +388,7 @@ repository/run manifest blocks the entire publication pass.
 | Action | Required judgment | Deterministic boundary |
 | --- | --- | --- |
 | Duplicate | Same specific behavior plus distinguishing details, without material contradiction | One to three older targets; date/non-PR checks; exact source and target quotes; potential-duplicate comment only |
-| Existing duplicate | Already resolved by duplicate label or trusted duplicate confirmation | Recognized by controller; final `no-finding`; no comment, label, or Teams action |
+| Existing duplicate | Already resolved by duplicate label or trusted duplicate confirmation | Recognized by controller; final `no-finding`; no comment, label, or digest entry |
 | Regression | Reported previously working behavior fails; distinguish affected versions from baseline | Only missing `7.6-regression` / `7.7-regression` labels; family must occur in discussion; labels must already exist |
 | Spam | Unmistakably unrelated promotion/scam | Exclusive of other actions; exact quote and reason; respect `KeepOpen` / `Keep Open`; fixed explanation and close as `not_planned` |
 | No finding | No useful new permitted action | No mutation or alert; three negative checks or verified known-duplicate early stop |
@@ -466,7 +467,7 @@ newly posted duplicate comments for notification.
 
 An existing `Resolution-Duplicate` label also suppresses a new duplicate comment,
 even if assessment mistakenly requests a new duplicate finding.
-Confirmed existing duplicates complete without a new action or Teams alert.
+Confirmed existing duplicates complete without a new action or digest entry.
 
 The publisher records each confirmed action immediately in its in-memory run
 result. If a later action or another issue fails, earlier successes remain in the
@@ -475,7 +476,7 @@ digest. It does not roll back completed GitHub effects.
 `monitor-results.json` contains `repository`, `runUrl`, `window`, `actions`, and
 per-issue `errors`, including incomplete assessments, retrieval failures, and
 missing/malformed decisions.
-`monitor-digest.md` is the full digest; the Teams message may be shortened.
+`monitor-digest.md` is the full digest; the alerts-issue comment may be shortened.
 The job summary also includes per-issue errors. Any issue error makes the publisher
 step fail **after** it processes the remaining issues and writes the result files.
 
@@ -512,7 +513,7 @@ are skipped rather than recorded.
 With `ignore_completed`, each selected issue's old entry is removed before
 reassessment and added again only on full success. An incomplete/failed forced
 reassessment therefore leaves it eligible for another sweep.
-Completion is saved **before and independently of Teams delivery**; notification
+Completion is saved **before and independently of digest publication**; notification
 failure never causes expensive reassessment.
 
 Persistence uses pinned `actions/cache/restore` and `actions/cache/save`, with
@@ -531,7 +532,7 @@ The cache is an optimization, not authoritative recovery state or a guarantee
 that a completed issue will never be assessed again. Deleting these cache keys
 also deliberately forgets completions.
 
-## 5. Teams delivery and artifacts
+## 5. Digest publication, Teams forwarding, and artifacts
 
 The publisher's upload step runs after failure only if `monitor-results.json`
 was actually written. It preserves partial successes, but does not publish an
@@ -541,25 +542,46 @@ Its `url` job output is the upload action's confirmed artifact URL.
 on a monitor detection verdict. Therefore a failed publisher with partial
 successes can still send its digest. No result artifact means no notification job.
 
-The notification job has no issue-write token or Copilot inference credential.
-Its protected environment owns `TEAMS_WEBHOOK_URL`. It sends one digest covering
-all confirmed new duplicate comments, added regression labels, and spam closures.
-No actions means no HTTP request. A regression with an empty affected-version
-array is included as a **report-only finding** without a label or extra public
-comment. A completed report-only assessment enters the ledger; if the issue
+The separate trusted notification job uses `GITHUB_TOKEN` with `issues: write`
+and no Copilot inference credential. The Actions repository variable
+`ISSUE_MONITOR_ALERTS_ISSUE` supplies a positive issue number in the hosting
+repository, not a model-selected destination. The helper validates the result's
+repository/run URL, the configured number, and that the destination is an issue,
+not a pull request. Closed and locked issues are allowed.
+
+It posts one digest comment covering all confirmed new duplicate comments,
+added regression labels, and spam closures. No actions means no API request.
+A regression with an empty affected-version array is included as a **report-only
+finding** without a label or comment on the reported issue.
+A completed report-only assessment enters the ledger; if the issue
 remains incomplete or the cache is unavailable, the finding can recur.
 
-Teams delivery tries at most three times, waiting two and then four seconds
-between failures. Final failure fails the job. The digest artifact remains for
-manual delivery; no later sweep automatically retries that digest.
+The Markdown digest contains a workflow-run link and one bullet per issue with
+clickable issue numbers, duplicate-target links, and summaries/actions. Bullets
+are separated by single newlines. The complete comment body
+is capped at **60 KiB of UTF-8 text**. Oversized comments omit whole
+findings from the end and include their count and directions to the full
+`monitor-digest.md` in `issue-monitor-results`. The run link and issue-error count
+remain. Artifact content is never truncated.
 
-The serialized `{ "text": "..." }` payload is capped at **24 KiB**, leaving
-headroom below Teams' approximately 28 KB message limit. The calculation includes
-UTF-8 bytes and JSON escaping, not character count alone. Oversized messages
-omit whole findings from the end and include their count and directions to the
-full `monitor-digest.md` in `issue-monitor-results`. The run link and issue-error
-count remain in the message. Artifact content is never truncated, and all
-delivery attempts use the same bounded payload.
+After destination validation, publication tries at most three times, waiting two
+and four seconds between failures. Each attempt directly creates a comment
+without reading comment history or adding a replay marker. If GitHub accepts
+a comment but its response is lost, a retry can post it again. Rerunning
+notification also posts a new comment and can trigger another Teams notification.
+Final publication failure fails the job; the artifact
+remains for manual posting. No later sweep automatically retries that digest.
+
+The GitHub app for Teams forwards comment events under a channel subscription
+with only `comments` and a dedicated `Issue-Monitor-Alerts` label filter.
+The label is applied to the alerts issue and reserved for that issue.
+Subscription setup and app repository access are external deployment steps,
+documented in the [operating guide](README.md#deployment). The app controls card
+layout and may abbreviate long comments; the posted digest remains on GitHub.
+All comments on labeled issues/PRs qualify, not just workflow-authored comments.
+Lock the alerts issue to prevent outside contributors from commenting;
+repository owners and collaborators with sufficient access retain comment access.
+No extra notification credential or GitHub environment is needed.
 
 | Artifact | Files | Default retention |
 | --- | --- | --- |
@@ -574,19 +596,16 @@ run, with overwrite enabled when their producer reruns. Consumers do not append
 their own `run_attempt`, so rerunning only a failed job can reuse a successful
 prerequisite's artifact. gh-aw/repository retention settings can override defaults.
 
-Retrying notification can resend a digest if an earlier HTTP acceptance was
-ambiguous. Rerunning publication rebuilds results from current GitHub state and
+There is no exactly-once notification guarantee.
+Rerunning publication rebuilds results from current GitHub state and
 can replace an earlier digest; download any needed failed-run digest first.
 A fresh manual sweep is needed if an operator wants newer issue content
 assessed; there is no automatic snapshot-freshness check.
 
-`sendTeams()` requires HTTPS without URL credentials under `.logic.azure.com`
-or `.api.powerplatform.com`, refuses redirects, uses a 15-second request timeout,
-and reports failures without exposing the secret URL. Payload is `{ "text": "..." }`.
 Spam text is fixed; duplicate/regression summaries are bounded model-written
-fields. The formatter replaces `@` with `(at)`. HTTP 2xx proves endpoint acceptance,
-not channel delivery; inspect the Teams/Power Automate flow history.
-A notification environment awaiting approval holds the serialized workflow run.
+fields. The formatter escapes their Markdown, omits supplied URLs, and replaces
+`@` with `(at)`. A posted comment proves GitHub publication, not Teams delivery;
+inspect the channel and GitHub app subscription separately.
 
 ## 6. Failure policy and operational limits
 
@@ -603,7 +622,8 @@ A notification environment awaiting approval holds the serialized workflow run.
 | GitHub accepts a write but its response is lost | Report an error; the effect/alert may be missing from the digest; no attempt to reconstruct it |
 | Assessment runner lost before upload | Decisions may be lost; missing issues remain unfinished; assessment sessions have not published actions |
 | Publisher killed before results upload | Effects may exist without a digest; inspect GitHub and the failed run manually |
-| Teams delivery fails three times | Fail notification; retained digest can be sent manually |
+| Digest destination is invalid/unavailable or publication fails three times | Fail notification; rerun the job or post the retained digest manually |
+| GitHub app does not forward the posted comment to Teams | GitHub publication remains successful; inspect the channel subscription and app access |
 | Outage longer than 48 hours | Some issues age out; run an explicit historical `since`/`until` sweep |
 | Large window approaches job budget | Stop launching issues; preserve available decisions; leave unstarted issues unfinished; use smaller manual ranges |
 | A check cannot adequately finish | Explicit incomplete status; skip later checks; do not record completion; start again at spam next sweep |
@@ -650,7 +670,7 @@ not issue bodies, private code, logs, or credentials.
 
 Reports use plain language, evidence links, uncertainty, and a concrete next step,
 and explicitly state that only static analysis was performed. No shell, repro,
-workflow dispatch, code edit, spam closure, label, or Teams action is granted.
+workflow dispatch, code edit, spam closure, label, or digest-publication action is granted.
 
 ## 8. Trust, credentials, and deployment
 
@@ -669,7 +689,7 @@ item. A successful detection job alone is insufficient.
 | Monitor intake | Contents/issues read | None |
 | Monitor assessment/controller | Contents/issues read; no issue writes | Copilot inference credential |
 | Monitor publisher | Contents/actions read, issues write | None |
-| Monitor notification | Contents/actions read; no issue write | Environment-scoped Teams webhook |
+| Monitor notification | Contents/actions read, issues write | None |
 | Investigator authorization/agent | Contents/issues read | Agent only: Copilot inference credential |
 | Investigator publisher | Contents read, issues write | None |
 
@@ -711,8 +731,8 @@ git --no-pager diff --check
 Omit `--no-emit` to regenerate locks intentionally. Tests cover overlap/date
 validation, completion filtering/pruning/fallback, explicit incomplete checks,
 forced reassessment, command-level completion persistence, replay prevention, independent issue failures, partial-success
-digests, bounded Teams retries, authorization, and generated permission/cache/artifact
-boundaries. GitHub/Teams interactions are mocked. Set `MONITOR_TEST_CLI` to an
+digests, bounded direct comment retries, authorization, and generated permission/cache/artifact
+boundaries. GitHub interactions are mocked; Teams forwarding is external. Set `MONITOR_TEST_CLI` to an
 isolated CLI 1.0.105 executable to enable the real SDK/CLI fixture test; it uses
 temporary configuration, disables auto-update, and performs no live inference
 or GitHub writes. It exercises strict per-request schema forwarding and the
@@ -738,12 +758,14 @@ Focused coverage includes:
   comparisons; retained closed-state, KeepOpen, label, and comment replay safeguards.
 - Direct monitor SDK responses and file handoff without AI screening; separate
   investigator authorization, screening, report publication, and permissions.
-- Completion independent of Teams, notification bounds/retries, and no new alert
+- Completion independent of notifications, direct comment publication without history scans, comment bounds/retries, and no new alert
   for known duplicates or already-present effects.
 
 Before upstream enablement, exercise controlled fork issues covering duplicate,
 regression, spam, no-action, incomplete results, missing labels, partial failure,
 and failed-job reruns. Verify real provider schema compliance, proxy authentication,
 MCP gateway mounts/headers, and source-token isolation. Inspect false positives, inference cost, notification
-acceptance versus delivery, and command authorization. Required deployment
-labels remain `7.6-regression` and `7.7-regression`.
+publication versus Teams forwarding, and command authorization. Verify a
+workflow-authored comment on the locked alerts issue reaches the channel.
+Required deployment
+labels are `7.6-regression`, `7.7-regression`, and the dedicated subscription label.
