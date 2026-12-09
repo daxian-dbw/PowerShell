@@ -159,8 +159,13 @@ stage.
 The driver uses the pinned framework's integrity-checked MCP catalog and reflected
 model-proxy configuration. gh-aw strips GitHub platform tokens from custom
 drivers, so a separate pinned Node container owns the read-only GitHub token.
-The service mounts the repository and intake manifest read-only, exposing only
+The service mounts only `tools/issue-maintainer` (including its installed
+dependencies) and the intake manifest read-only, exposing only
 `load_issue`, `known_duplicate`, `search_candidates`, and `read_candidate`.
+The narrower code mount leaves the framework's `safeoutputs` workspace mount
+writable without making the source-service files writable in its own container.
+The Node script and manifest are `entrypointArgs` after the container image;
+`args` is reserved for Docker runtime options before the image.
 The controller calls the first two itself and exposes only the latter two as
 custom SDK tools during duplicate assessment. Ambient configuration, skills,
 agents, shell, edit tools, and general GitHub MCP are disabled for model sessions.

@@ -76,6 +76,8 @@ Session creation/cleanup failures stop the loop if isolation cannot be confirmed
 
 A narrow, read-only MCP source service retrieves reports and duplicate candidates.
 GitHub's read token stays in that service, outside the custom driver and model.
+Its code/dependency directory and intake manifest are mounted read-only; the
+rest of the checkout is not mounted into the source container.
 The model has only two controlled duplicate-stage tools, not general GitHub,
 shell, file-editing, or source-reading tools. Search and candidate-read limits
 are enforced in code, not just prompts.
