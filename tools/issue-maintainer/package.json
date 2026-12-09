@@ -1,0 +1,12 @@
+{
+  "name": "powershell-issue-monitor",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "1.0.28",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

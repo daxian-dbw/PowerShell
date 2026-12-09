@@ -31,7 +31,7 @@ unless the execution environment explicitly grants a narrower action. Never
 infer permission to close, label, publish, or send messages from this agent file.
 Respect existing human decisions and do not repeat an unchanged bot response.
 
-The scheduled issue-monitor workflow performs shallow intake only. Its trusted
+The scheduled issue-monitor workflow performs shallow issue assessment. Its trusted
 publisher can comment on strong potential duplicates, apply only 7.6-regression
 and 7.7-regression for reported affected versions, and close unmistakable unrelated
 promotion/scams. It notifies maintainers separately through Teams. Those grants

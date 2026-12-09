@@ -1,7 +1,13 @@
 # Issue maintenance architecture
 
-This document describes the implemented system. Use the [operating guide](README.md)
-for setup and maintainer commands.
+This document describes the monitor and investigator implementations.
+Use the [operating guide](README.md) for setup and maintainer commands.
+
+**Validation boundary:** Local tests cover the controller, source service,
+file-consuming publisher, and workflow boundaries. A local fixture exercises
+strict-schema forwarding and controlled tool calls with the real pinned SDK/CLI.
+Hosted gateway wiring, real model compliance/judgment, Actions deployment, and
+Teams delivery still need controlled fork validation.
 
 ## 1. Design and scope
 
@@ -20,7 +26,7 @@ There is no execution permission option, automatic fix, branch creation, or PR
 creation. gh-aw still runs infrastructure commands and engine/MCP containers;
 "no reproduction execution" does not mean "no infrastructure code."
 
-### Overlap and a completed-issue ledger, not execution recovery
+### Overlap and a completed-issue ledger
 
 Monitor runs every 12 hours and normally reads the preceding **48 hours** of
 new open issues. It excludes issues already recorded as fully completed, avoiding
@@ -28,12 +34,13 @@ repeated duplicate searches and regression/spam assessment. Unfinished issues
 are assessed from scratch in the overlap. Existing bot comments, labels, and
 closed state prevent repeating normal GitHub actions on retries.
 
-The best-effort ledger holds only completed issue IDs and creation timestamps.
-There is **no creation-time checkpoint, saved model decision, execution journal,
-or notification outbox**. Each assessment starts from GitHub's current issue state.
+The best-effort ledger holds only completed issue IDs and creation timestamps
+and is the only cross-run bookkeeping. Per-run decision artifacts carry
+assessment results to the publisher. Each new assessment starts from GitHub's
+current issue state.
 The design prioritizes avoiding incorrect actions over guaranteeing delivery of
 every alert. Recovery is a later sweep, a bounded notification retry, or a manual
-date-range run, not resuming a saved model decision.
+date-range run.
 
 This accepts missed alerts after failures, possible duplicate alerts after an
 ambiguous HTTP response, and missed intake during outages longer than the overlap.
@@ -46,31 +53,39 @@ Paths are relative to the repository root.
 | Component | Purpose |
 | --- | --- |
 | [`.github/agents/issue-maintainer.agent.md`](../../.github/agents/issue-maintainer.agent.md) | Shared role and evidence/behavior restrictions; not executable authorization |
-| [`.github/skills/issue-monitor/SKILL.md`](../../.github/skills/issue-monitor/SKILL.md) | Shallow monitor procedure and structured intake decision contract |
+| [`.github/skills/issue-monitor/SKILL.md`](../../.github/skills/issue-monitor/SKILL.md) | Focused stage guidance and strict stage-response examples |
 | [`.github/skills/issue-investigation/SKILL.md`](../../.github/skills/issue-investigation/SKILL.md) | Interactive questions, clarification, routing, and requested static investigation; context-specific reporting |
-| [`.github/workflows/issue-monitor.md`](../../.github/workflows/issue-monitor.md) | Monitor configuration, custom jobs, safe output, and prompt |
+| [`.github/workflows/issue-monitor.md`](../../.github/workflows/issue-monitor.md) | Sequential SDK assessment, source-service gateway, one file-consuming publisher, and notification |
 | [`.github/workflows/issue-maintainer.md`](../../.github/workflows/issue-maintainer.md) | Investigator configuration, authorization, Learn MCP, and publication |
 | [`.github/workflows/issue-monitor.lock.yml`](../../.github/workflows/issue-monitor.lock.yml) | Generated executable monitor |
 | [`.github/workflows/issue-maintainer.lock.yml`](../../.github/workflows/issue-maintainer.lock.yml) | Generated executable investigator |
 | [`.github/aw/actions-lock.json`](../../.github/aw/actions-lock.json) | Compiler action-resolution bookkeeping |
 | [`github.mjs`](github.mjs) | Repository context, REST/pagination, output approval, provenance, comment replay checks, and maintainer authorization |
 | [`monitor.mjs`](monitor.mjs) | Date-window intake, completion ledger validation/pruning, independent issue actions, per-run results/digest, and bounded Teams delivery |
+| [`monitor-assess.mjs`](monitor-assess.mjs) | Sequential SDK sessions, stage requests, controlled tools, captured evidence, and file output |
+| [`monitor-source.mjs`](monitor-source.mjs) | Read-only MCP service: issue capture, trusted duplicate recognition, bounded candidate search/read |
+| [`monitor-contract.mjs`](monitor-contract.mjs) | Shared strict schemas, identity/status checks, and exact-evidence validation |
+| [`package.json`](package.json) / [`package-lock.json`](package-lock.json) | Exact SDK/MCP dependency versions |
 | [`investigate.mjs`](investigate.mjs) | Investigation authorization and report publication entry points |
 | [`teams.mjs`](teams.mjs) | Restricted Teams Workflows HTTPS transport |
 | [`automation.test.mjs`](automation.test.mjs) | Helper tests and generated-workflow capability checks |
 | [`.gitattributes`](../../.gitattributes) | Marks lock workflows as generated for GitHub presentation |
 
+The SDK driver is limited to session orchestration, focused requests, response
+validation, controlled retrieval, and per-issue result writing. Intake,
+publication, ledger persistence, and Teams delivery remain outside the driver.
+
 GitHub executes the `.lock.yml` files, not Markdown. Edit the authored definitions
 or shared instructions and recompile with **gh-aw v1.2.2**. Do not hand-edit locks.
 
-Both workflows retain the shared `issue-maintainer` agent for common trust,
+Both workflows use the shared `issue-maintainer` agent for common trust,
 no-execution, and authorization boundaries. It explicitly routes scheduled and
 manual monitor sweeps only to `issue-monitor`; interactive assistance and requested
 investigation use `issue-investigation`. Each workflow runtime-imports its own
 skill. Monitor guidance contains no broader interactive investigation procedure.
 The investigation skill answers questions and routing requests at the needed
 depth rather than automatically requiring source analysis. Interactive responses
-remain proposals; the hosted investigator still publishes only its specific
+remain proposals; the hosted investigator publishes only its specific
 plain-language report, without labeling, closure, or Teams permissions.
 
 ## 3. Monitor flow
@@ -79,17 +94,18 @@ plain-language report, without labeling, closure, or Teams permissions.
 flowchart TD
     A["Schedule / manual date range"] --> B["Activation"]
     B --> C["Intake: restore best-effort ledger; exclude completed issues"]
-    C --> D["Agent: shallow issue assessment"]
-    D --> E{"Detection explicitly approves?"}
-    E -->|No| F["No publication or notification"]
-    E -->|Yes| G["Publisher: validate scope, then handle each issue independently"]
+    C --> D["Newest-first manifest: eligible issue numbers"]
+    D --> E["One assessment job: sequential loop; fresh session per issue"]
+    E --> F["Upload all available decisions and snapshots once"]
+    F --> G["One publisher: validate files; handle each issue independently"]
     G --> H["Record confirmed actions and issue errors"]
     H --> I["Save completed IDs; upload results + digest, including partial success"]
     I --> J["Teams: one digest, at most three delivery attempts"]
 ```
 
-Compiler-owned jobs also handle prompt preparation, accounting, redaction,
-detection, and conclusion reporting. The diagram shows the application path.
+The monitor hands JSON files directly from assessment to publication, without
+AI threat screening. Framework accounting and infrastructure remain separate
+concerns. The investigator uses a detection-gated safe-output path.
 
 ### Scheduling and intake
 
@@ -108,31 +124,50 @@ detection, and conclusion reporting. The diagram shows the application path.
   excludes PRs and closed issues from assessment. It stops after reaching older
   entries or the final page. Incomplete retrieval after 100 pages of 100 fails.
 - All uncompleted open issues in the selected range are included, ordered by
-  creation time and issue number. There is no 25-issue cap that starves later issues.
-  Very busy windows may exceed the agent's time/output budget; use smaller manual
-  ranges rather than silently dropping issues.
-- Initially the latest 50 comment bodies are supplied; truncation is flagged.
-  The agent must abstain if missing context could change the decision.
-- A comment-fetch failure skips only that issue. Intake logs the error and
-  includes it in `intakeErrors`, not the agent's `issues` assessment array.
-  The publisher carries these failures into its results and removes any prior
-  completion for those failed forced reassessments, leaving them eligible for retry.
-  Failure to retrieve the issue list itself still fails intake.
+  descending creation time, then descending issue number. Very busy windows may
+  require smaller manual ranges.
+- Intake produces a manifest with repository/run identity, intake time, selected
+  window, duplicate cutoff, and eligible issue numbers/creation timestamps. It
+  does not send every issue's body and discussion to a shared model session.
+- Failure to retrieve the issue list itself fails intake. Per-issue retrieval
+  happens during assessment and cannot prevent unrelated issues being assessed.
 
-Intake writes `monitor-input.json`. The agent gets a copy under
-`/tmp/gh-aw/agent/intake`; the publisher downloads the original independently.
-The snapshot contains repository, intake time, selected window, duplicate cutoff,
-issues, and per-issue intake errors. It contains no historical ledger or execution state. A separate
-`issue-monitor-ledger-input` artifact transfers the normalized starting ledger
-to the trusted publisher only. An unfinished issue edited while in the overlap
-is reconsidered on the next sweep; completed issues are skipped even after edits.
+The `monitor-input.json` file is this manifest. The controller uses it to
+select work, but each model session sees only its issue. The publisher downloads
+the trusted manifest independently. A separate `issue-monitor-ledger-input`
+artifact transfers the starting ledger only to the publisher, not the model.
+Completed issues are skipped even after edits unless explicitly reassessed.
 
 ### Semantic assessment
 
-Monitor has read-only GitHub issue/label tools, with shell and CLI proxy disabled.
-It must not inspect source, execute snippets, or investigate root causes.
-Duplicate search uses up to four targeted searches and five candidate reads per
-issue as prompt-level limits, not a deterministic similarity index.
+One assessment job runs an awaited loop over the newest-first manifest. It
+creates a **fresh Copilot session per issue** and closes it before starting the
+next issue. The controller's awaited loop guarantees newest-first sequential
+processing.
+
+The controller captures the current issue and initially the latest 50 comments.
+Truncation is explicit; unavailable essential context means incomplete.
+Monitor has read-only GitHub issue/label capabilities, no source investigation,
+shell, CLI proxy, or reproduction execution. The controller's infrastructure
+execution does not grant those tools to the model. Duplicate search uses up to
+four targeted searches and five candidate reads per issue, enforced by the
+controller and source service. Candidate retrieval happens during the duplicate
+stage.
+
+The driver uses the pinned framework's integrity-checked MCP catalog and reflected
+model-proxy configuration. gh-aw strips GitHub platform tokens from custom
+drivers, so a separate pinned Node container owns the read-only GitHub token.
+The service mounts the repository and intake manifest read-only, exposing only
+`load_issue`, `known_duplicate`, `search_candidates`, and `read_candidate`.
+The controller calls the first two itself and exposes only the latter two as
+custom SDK tools during duplicate assessment. Ambient configuration, skills,
+agents, shell, edit tools, and general GitHub MCP are disabled for model sessions.
+When the MCP gateway offloads a large response, the controller reads the full
+MCP envelope from its fixed payload directory, never from preview text. It
+validates the session/query path, regular files, and a 32 MiB envelope limit
+(allowing JSON/HTML escaping). The decoded source-response limit remains 4 MiB,
+with smaller per-issue source budgets. Invalid references become incomplete
+assessments, not negative findings.
 
 Checks run in order: **spam -> duplicate -> regression**. A confident spam
 finding stops assessment before duplicate search or regression work. A strong
@@ -140,72 +175,274 @@ duplicate finding stops assessment before regression work. An incomplete check
 also stops the sequence; later checks are skipped rather than treating missing
 evidence as a negative. Ambiguous spam is not a positive finding and may still
 allow duplicate assessment when the spam check was adequately performed.
+The controller, not a final model summary, enforces these branches.
 
-An already-known duplicate also stops before regression, without new publication
-or duplicate searches. The agent uses `existingDuplicate` with either
-`{ "label": "Resolution-Duplicate" }` or a positive `commentId` and exact
-`evidence` quote. The publisher checks the live label, or fetches the comment,
-checks its issue URL and quote, and requires the human author's current
-write/maintain/admin permission. This monitor's own marked `github-actions[bot]`
-comment is also accepted; reporter claims and arbitrary bot comments are not.
-Known resolutions need not satisfy the recent-candidate window for new searches.
+After a negative spam check, the controller recognizes an already-known
+duplicate from the captured `Resolution-Duplicate` label or verifies a duplicate
+confirmation and the human author's repository write/maintain/admin permission.
+This monitor's own marked `github-actions[bot]` duplicate comment also qualifies;
+reporter claims and arbitrary bot comments do not. This stops before duplicate
+search or regression and produces **`no-finding`**.
+Known resolutions need not satisfy the recent-candidate window.
+The final no-finding decision does not carry a separate known-duplicate proof;
+recognition is a controller responsibility, with source material in the snapshot.
+Human confirmations must begin with an explicit `Duplicate of #123` or
+`This issue is a duplicate of #123` line (an issue URL is also accepted);
+quoted/code-block statements are not recognized. This conservative recognizer
+can miss differently worded confirmations.
 
 Duplicate candidates can be open or closed and must be older than the assessed
 issue, created within the preceding **21 days at sweep start**. A historical
 manual intake does not move that candidate cutoff back in time.
 
-### Decision and action contract
+### SDK driver and stage responses
 
-The agent calls `apply-monitor` once with a complete JSON decision array encoded
-in a string, capped at 150,000 characters. Each entry has `issue`, explicit
-`checks` statuses, and optional `duplicate`, `regression`, and `spam` objects.
-`existingDuplicate` is a separate finding without an action request and cannot
-coexist with any of those action objects.
-For example, a completed negative assessment is:
+The implementation pins **gh-aw v1.2.2**, **Copilot CLI 1.0.105**, and
+**SDK 1.0.28**. The workflow uses `engine.driver` for a small custom SDK
+controller that orchestrates Copilot sessions.
+
+SDK v1.0.28 accepts raw JSON Schema through `responseSchema` on each
+`sendAndWait` request and forwards a strict `json_schema` response format:
+
+```javascript
+const response = await session.sendAndWait({
+  prompt: spamPrompt,
+  responseSchema: spamResponseSchema,
+});
+```
+
+Each issue reuses its own session for up to three focused requests, supplying
+the appropriate schema on **every request**; schema settings are not inherited
+by independent sends. Later stages retain earlier conversation context from
+that issue. Session isolation, not structured output, excludes unrelated issues.
+Authentication, MCP, permission/proxy controls, and schema enforcement with the
+hosted runtime/model must be verified; local fixture coverage does not establish
+hosted integration.
+
+The sweep budget is 45 minutes, each model request is limited to five minutes,
+and the authored engine budget is 55 minutes. The controller reserves time before
+starting another issue, bounds startup/cleanup, and stops if session creation or
+cleanup cannot be confirmed. Unstarted issues receive no invented result.
+
+The common stage-response contract is:
+
+| `outcome` | Other fields | Controller action |
+| --- | --- | --- |
+| `no-finding` | `finding: null`, `incompleteReason: null` | Request the next stage; after regression, finish with no finding |
+| `has-finding` | Required `finding` object matching that stage; `incompleteReason: null` | Validate, write final finding, stop |
+| `incomplete` | Required `incompleteReason`; `finding: null` | Write incomplete result, stop |
+
+For example:
 
 ```json
 {
-  "issue": 42,
-  "checks": { "spam": "complete", "duplicate": "complete", "regression": "complete" }
+  "outcome": "has-finding",
+  "finding": {
+    "reason": "Unrelated product advertising",
+    "evidence": "Exact quotation from the issue"
+  },
+  "incompleteReason": null
 }
 ```
 
-Every check status must be `complete`, `incomplete`, or `skipped`. A positive
-spam finding requires duplicate/regression to be `skipped`; a positive duplicate
-finding requires regression to be `skipped`. An `existingDuplicate` finding
-likewise requires a complete duplicate check and skipped regression.
-Failed search/tool access, unavailable essential discussion, or execution limits require `incomplete`, a
-specific `incompleteReason`, and all later checks to be `skipped`. An incomplete
-or skipped check cannot request an action. Unjustified skips, out-of-order
-statuses, and multiple action types are rejected before that issue's GitHub reads.
-Adequate assessment finding no strong match, no established regression, or no
-unmistakable spam is complete, not a reason to retry indefinitely. These are
-agent attestations validated structurally, not proof of semantic correctness.
-See the [monitor skill](../../.github/skills/issue-monitor/SKILL.md) for the schema.
+This is a spam-stage response. Duplicate and regression responses use the
+respective finding object documented below. Negative and incomplete responses:
 
-Before any writes, the helper verifies complete batch identity: exactly one
-entry for every selected issue, no repeated or foreign IDs. Other validation
-and execution run independently per issue. Invalid evidence, a stale issue, or
-an API failure on one issue is recorded without stopping later issues.
+```json
+{ "outcome": "no-finding", "finding": null, "incompleteReason": null }
+```
+
+```json
+{
+  "outcome": "incomplete",
+  "finding": null,
+  "incompleteReason": "Could not retrieve essential candidate discussion."
+}
+```
+
+All three root fields are required for provider-compatible strict JSON Schema;
+inactive fields use null. Final decision files omit inactive fields.
+Express the permitted variants using provider-supported strict JSON Schema and
+validate their conditional requirements again in the controller. An invalid or
+missing response, timeout, failed tool/search, or SDK error is never a negative
+finding: write an incomplete decision with a specific controller-generated
+reason and continue to the next issue. Technical diagnostics remain in Actions
+logs. No separate assessment-error file is needed.
+
+SDK responses go directly to the controller, which validates them and constructs
+the final decision without another model request. Native schema enforcement
+reduces formatting errors, not classification errors; exact evidence and semantic
+action rules still apply.
+
+References: [SDK response schema API](https://github.com/github/copilot-sdk/blob/v1.0.28/nodejs/src/types.ts),
+[strict-schema forwarding](https://github.com/github/copilot-sdk/blob/v1.0.28/nodejs/src/session.ts),
+[SDK runtime metadata](https://github.com/github/copilot-sdk/blob/v1.0.28/nodejs/package.json),
+and [gh-aw custom driver configuration](https://github.com/github/gh-aw/blob/v1.2.2/docs/src/content/docs/reference/engines/copilot.md).
+
+### Decision and action contract
+
+The controller constructs one final object per issue and serializes it to
+`decision.json` with `JSON.stringify`. It supplies repository/issue identity and
+status from the manifest and control flow, and copies only validated finding
+fields under the current stage's key. Never merge arbitrary model output into
+the final object or concatenate strings to construct JSON.
+
+Common fields are `schemaVersion: 1`, `repository`, `issue`, and scalar `checks`:
+
+| `checks` | Required/allowed content |
+| --- | --- |
+| `has-finding` | Exactly one of `spam`, `duplicate`, or `regression`; no `incompleteReason` |
+| `no-finding` | No finding fields or `incompleteReason`; includes verified already-known duplicates |
+| `incomplete` | Required nonempty `incompleteReason`; no finding fields |
+
+Finished means a valid terminal outcome, including an early stop after a
+spam finding, duplicate finding, or verified known duplicate.
+
+**No finding, including already-known duplicates:**
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "daxian-dbw/PowerShell",
+  "issue": 42,
+  "checks": "no-finding"
+}
+```
+
+**Spam:** only `reason` and `evidence` inside `spam`.
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "daxian-dbw/PowerShell",
+  "issue": 43,
+  "checks": "has-finding",
+  "spam": {
+    "reason": "Unrelated product advertising",
+    "evidence": "Exact quotation from the promotional content"
+  }
+}
+```
+
+**Potential duplicate:** `summary` and one to three `matches`; each match has
+`issue`, `reason`, `issueEvidence`, and `targetEvidence`.
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "daxian-dbw/PowerShell",
+  "issue": 44,
+  "checks": "has-finding",
+  "duplicate": {
+    "summary": "Parameter binding fails for a particular input combination",
+    "matches": [
+      {
+        "issue": 40,
+        "reason": "The same input combination produces the same exception",
+        "issueEvidence": "Exact quotation from the current issue discussion",
+        "targetEvidence": "Exact quotation from the candidate issue discussion"
+      }
+    ]
+  }
+}
+```
+
+**Reported regression:** `summary`, `evidence`, and `versions`.
+`versions` contains distinct affected families `7.6`, `7.7`, both, or neither
+(an empty array for report-only handling, without a guessed label).
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "daxian-dbw/PowerShell",
+  "issue": 45,
+  "checks": "has-finding",
+  "regression": {
+    "summary": "Binding reportedly fails in 7.6 after working in 7.5",
+    "evidence": "Exact quotation describing working and failing behavior",
+    "versions": ["7.6"]
+  }
+}
+```
+
+**Incomplete:**
+
+```json
+{
+  "schemaVersion": 1,
+  "repository": "daxian-dbw/PowerShell",
+  "issue": 46,
+  "checks": "incomplete",
+  "incompleteReason": "GitHub search failed during duplicate assessment."
+}
+```
+
+The publisher independently validates each file's identity and schema against
+the trusted manifest. A missing or malformed individual result leaves that issue
+unfinished, without rejecting valid results from other issues. Foreign/repeated
+results cannot authorize actions outside the manifest; an untrustworthy
+repository/run manifest blocks the entire publication pass.
 
 | Action | Required judgment | Deterministic boundary |
 | --- | --- | --- |
 | Duplicate | Same specific behavior plus distinguishing details, without material contradiction | One to three older targets; date/non-PR checks; exact source and target quotes; potential-duplicate comment only |
-| Existing duplicate | Already resolved by duplicate label or trusted duplicate confirmation | Live evidence/author verification; no comment, label, or Teams action; regression skipped |
+| Existing duplicate | Already resolved by duplicate label or trusted duplicate confirmation | Recognized by controller; final `no-finding`; no comment, label, or Teams action |
 | Regression | Reported previously working behavior fails; distinguish affected versions from baseline | Only missing `7.6-regression` / `7.7-regression` labels; family must occur in discussion; labels must already exist |
 | Spam | Unmistakably unrelated promotion/scam | Exclusive of other actions; exact quote and reason; respect `KeepOpen` / `Keep Open`; fixed explanation and close as `not_planned` |
-| No finding | No useful permitted action | No mutation or alert; ledger completion requires three completed negative checks |
+| No finding | No useful new permitted action | No mutation or alert; three negative checks or verified known-duplicate early stop |
 
 At most one of spam, duplicate, or regression can be recommended per issue.
-Explanations and evidence
-quotes must be 12-1,000 characters. Quotes are checked against supplied source
-discussion and live duplicate-target title/body/comments. These checks do not
+Explanations and evidence quotes must contain 12-1,000 characters. Quotes are checked against
+captured source and candidate title/body/comments, without Markdown sanitization
+or other modification of the stored evidence. These checks do not
 prove semantic correctness.
 
-For each decision, including negative assessments, the publisher fetches the live issue, rejects PRs,
-skips already closed issues, and requires title/body and `updated_at` to match
-intake. All preflight checks for that issue complete before its first mutation.
-This is an optimistic check, not an atomic lock against concurrent human edits.
+### Snapshots, upload, and one publisher
+
+The normal per-issue output is:
+
+```text
+monitor-assessments/
+  42/
+    decision.json
+    snapshot.json
+  43/
+    decision.json
+    snapshot.json
+```
+
+`snapshot.json` is controller-captured source material, not model-authored prose:
+repository/issue identity, title/body/labels, retrieved comments and their
+identities, retrieval/truncation metadata, and relevant duplicate-candidate
+content used as evidence. Its exact storage schema is an implementation detail;
+it must preserve original quotations and bind source versus candidate evidence
+to the right issue. It does not contain unrelated intake discussions.
+
+An ordinary assessment error goes in `incompleteReason`; initial retrieval
+failure may leave only an incomplete decision. Hard runner loss may leave no
+decision. Neither condition permits actions or ledger completion.
+
+After the loop, one Actions upload step collects all available issue folders as
+`issue-monitor-assessments`, including partial output after recoverable failure.
+The controller produces the files; Actions uploads them. A hard runner loss
+can prevent upload entirely.
+
+One separate publisher job runs after assessment and consumes that artifact.
+Use a trusted checkout and a separate data-only download directory. Validate
+regular-file/path boundaries, sizes, schemas, and manifest membership; never
+execute downloaded content or load helpers from it. Decision files are limited
+to 32 KiB, snapshots to 4 MiB, and consumed assessment data to 64 MiB. Source
+objects have smaller budgets so the issue plus five candidates fit one snapshot.
+Oversized source material is incomplete, not truncated into misleading evidence.
+All preflight action checks for one issue precede its first mutation.
+
+**Concurrent edits are intentionally out of scope.** Assume issues remain
+unchanged between assessment and publication. Do not compare snapshots with
+live title/body/`updated_at`, or schedule retries merely because content changed.
+Snapshots exist for evidence checks and diagnostics, not freshness detection.
+Normal action/replay safeguards remain: reject PR targets, skip closed issues,
+respect `KeepOpen` / `Keep Open`, and avoid existing comments/labels. This is not
+an atomic-action or concurrent-edit protection guarantee.
 
 ## 4. Replay prevention and per-run results
 
@@ -221,13 +458,13 @@ Normal overlapping sweeps avoid repeated GitHub effects using existing state:
 
 Reporter-copied markers do not suppress publication. If the issue is reassessed,
 deleting a bot comment or removing a regression label allows the action again.
-Concurrent changes
-after preflight and accepted-write/lost-response failures can still cause repeats.
+Concurrent changes are outside the monitor's assumptions, and
+accepted-write/lost-response failures can still cause repeats.
 `postOnce()` returns whether it created a comment so the monitor only records
 newly posted duplicate comments for notification.
 
 An existing `Resolution-Duplicate` label also suppresses a new duplicate comment,
-even if the agent mistakenly requests publication instead of `existingDuplicate`.
+even if assessment mistakenly requests a new duplicate finding.
 Confirmed existing duplicates complete without a new action or Teams alert.
 
 The publisher records each confirmed action immediately in its in-memory run
@@ -235,13 +472,14 @@ result. If a later action or another issue fails, earlier successes remain in th
 digest. It does not roll back completed GitHub effects.
 
 `monitor-results.json` contains `repository`, `runUrl`, `window`, `actions`, and
-per-issue `errors`, including comment-fetch failures from intake.
+per-issue `errors`, including incomplete assessments, retrieval failures, and
+missing/malformed decisions.
 `monitor-digest.md` is the full digest; the Teams message may be shortened.
-The job summary also includes per-issue errors. Any issue error makes the apply
+The job summary also includes per-issue errors. Any issue error makes the publisher
 step fail **after** it processes the remaining issues and writes the result files.
 
-Results are not a recovery journal. There is no per-action durable save or saved
-model plan. The only cross-run bookkeeping is the completed-issue ledger below.
+Run results are written after the publication pass. Subsequent sweeps use the
+completed-issue ledger below and assess eligible unfinished issues from scratch.
 
 ### Completed-issue ledger
 
@@ -261,17 +499,17 @@ entries older than 30 days. Invalid contents emit a warning and start empty.
 The ledger contains no issue body, check details, actions, or notification status.
 
 An issue is added only when the sequential assessment finishes without an
-incomplete check, live issue freshness checks pass, and required GitHub actions
-succeed. Valid skips after a positive spam/duplicate finding count as finished;
-they do not require unnecessary checks. No-action and report-only assessments
-can qualify. Invalid/incomplete assessments and failed
-actions leave the issue unrecorded. The helper accumulates successful IDs even
+incomplete check and required GitHub actions succeed. `has-finding` and
+`no-finding` are terminal assessment states; positive early stops and verified
+known duplicates do not require unnecessary checks. No-action and report-only
+assessments can qualify. Invalid/incomplete assessments and failed actions leave
+the issue unrecorded. The helper accumulates successful IDs even
 when another issue fails, writes the ledger before exiting with an issue-error
 status, and the cache save step runs after partial failure. Closed live issues
 are skipped rather than recorded.
 
 With `ignore_completed`, each selected issue's old entry is removed before
-reassessment and added again only on full success. A stale/failed forced
+reassessment and added again only on full success. An incomplete/failed forced
 reassessment therefore leaves it eligible for another sweep.
 Completion is saved **before and independently of Teams delivery**; notification
 failure never causes expensive reassessment.
@@ -296,11 +534,11 @@ also deliberately forgets completions.
 
 The publisher's upload step runs after failure only if `monitor-results.json`
 was actually written. It preserves partial successes, but does not publish an
-input ledger alone as a results artifact when batch parsing/validation failed.
+input ledger alone as a results artifact when manifest validation failed.
 Its `url` job output is the upload action's confirmed artifact URL.
-`notify` uses `always()` and checks that this output exists, as well as explicit
-detection approval. Therefore a failed publisher with partial successes can
-still send its digest. No result artifact means no notification job.
+`notify` uses `always()` and checks that this output exists; it does not depend
+on a monitor detection verdict. Therefore a failed publisher with partial
+successes can still send its digest. No result artifact means no notification job.
 
 The notification job has no issue-write token or Copilot inference credential.
 Its protected environment owns `TEAMS_WEBHOOK_URL`. It sends one digest covering
@@ -324,8 +562,9 @@ delivery attempts use the same bounded payload.
 
 | Artifact | Files | Default retention |
 | --- | --- | --- |
-| `issue-monitor-input` | `monitor-input.json` | 14 days |
+| `issue-monitor-input` | Trusted `monitor-input.json` intake manifest | 14 days |
 | `issue-monitor-ledger-input` | Starting `monitor-completed.json`, not given to the agent | 14 days |
+| `issue-monitor-assessments` | Per-issue `decision.json` and `snapshot.json`, where available | 14 days |
 | `issue-monitor-results` | `monitor-results.json`, `monitor-digest.md`, updated `monitor-completed.json` | 14 days |
 
 These are per-run artifacts; later sweeps restore the cache, not artifact history.
@@ -337,8 +576,8 @@ prerequisite's artifact. gh-aw/repository retention settings can override defaul
 Retrying notification can resend a digest if an earlier HTTP acceptance was
 ambiguous. Rerunning publication rebuilds results from current GitHub state and
 can replace an earlier digest; download any needed failed-run digest first.
-For stale snapshots, prefer a fresh manual sweep to repeatedly rerunning old
-publication output.
+A fresh manual sweep is needed if an operator wants newer issue content
+assessed; there is no automatic snapshot-freshness check.
 
 `sendTeams()` requires HTTPS without URL credentials under `.logic.azure.com`
 or `.api.powerplatform.com`, refuses redirects, uses a 15-second request timeout,
@@ -353,31 +592,35 @@ A notification environment awaiting approval holds the serialized workflow run.
 | Failure | Behavior |
 | --- | --- |
 | Issue-list API unavailable or pagination incomplete | Fail visibly; a later sweep reads the current overlap |
-| One issue's comments cannot be fetched | Log and skip that issue; continue others; carry the error into results and leave the issue uncompleted |
-| Inference unavailable, incomplete batch, or detection not approved | No new publication or digest |
-| Invalid action evidence, missing label, or stale issue | Record an issue error; continue other issues; fail the apply step at the end |
+| One issue's comments cannot be fetched | Write incomplete decision with reason; continue others; leave the issue uncompleted |
+| One SDK request fails or returns invalid/missing output | Write incomplete decision; do not treat as negative or run later stages; continue other issues |
+| Session creation/cleanup cannot be confirmed | Write incomplete decision; stop starting sessions to preserve isolation |
+| A decision, or a finished decision's required snapshot, is missing/malformed | Leave that issue unfinished; publish valid other decisions independently |
+| Manifest identity is invalid or assessment artifact is unavailable | Fail publication visibly; do not infer missing decisions |
+| Invalid action evidence or missing label | Record an issue error; continue other issues; fail the publisher step at the end |
 | Later action fails after an earlier success | Include the confirmed earlier success in this run's digest |
 | GitHub accepts a write but its response is lost | Report an error; the effect/alert may be missing from the digest; no attempt to reconstruct it |
-| Job killed before results upload | Effects may exist without a digest; inspect GitHub and the failed run manually |
+| Assessment runner lost before upload | Decisions may be lost; missing issues remain unfinished; assessment sessions have not published actions |
+| Publisher killed before results upload | Effects may exist without a digest; inspect GitHub and the failed run manually |
 | Teams delivery fails three times | Fail notification; retained digest can be sent manually |
 | Outage longer than 48 hours | Some issues age out; run an explicit historical `since`/`until` sweep |
-| Large window exceeds inference/output limits | No partial invented batch; use smaller manual date ranges |
+| Large window approaches job budget | Stop launching issues; preserve available decisions; leave unstarted issues unfinished; use smaller manual ranges |
 | A check cannot adequately finish | Explicit incomplete status; skip later checks; do not record completion; start again at spam next sweep |
 | Completion cache missing, invalid, or unavailable | Warn/log and repeat checks; normal action replay safeguards still apply |
 
-No artifact history is required for the next sweep. Old checkpoint/action/state
-artifacts from the earlier execution-recovery design are ignored; no migration is needed. There is
-no exactly-once delivery promise, no automatic repair of old effects, and no
+No artifact history is required for the next sweep. There is
+no exactly-once delivery promise, no automatic repair of prior effects, and no
 indefinite monitoring of older issue discussions.
 
-Helpers require Node.js 20+ and built-in modules; they no longer invoke `gh`
+Publisher/transport helpers use built-in modules. The driver/tests require
+Node.js 20.19+ and locked SDK 1.0.28 / MCP dependencies. Helpers do not invoke `gh`
 to restore artifacts. Application REST calls require github.com, have 30-second
 timeouts, and do not retry writes automatically. Array pagination is limited to
-100 pages of 100. Input comment count is bounded, not total text size.
+100 pages of 100. Source comment count and serialized text size are bounded.
 
 ## 7. Investigation and authorization
 
-The investigator retains the same authorization and publication path:
+The investigator uses the following authorization and publication path:
 
 ```mermaid
 flowchart TD
@@ -410,15 +653,20 @@ workflow dispatch, code edit, spam closure, label, or Teams action is granted.
 
 ## 8. Trust, credentials, and deployment
 
-Both publishers require `needs.detection.outputs.detection_success == 'true'`
-and pass that verdict as `GH_AW_DETECTION_SUCCESS`. `safeItem()` checks the exact
-string before reading agent output, refuses staged mode, and requires exactly
-one matching safe-output item. A successful detection job alone is insufficient.
+The monitor uses direct SDK responses and a JSON-file handoff, without AI threat
+screening. Source quotations are preserved literally through response validation,
+serialization, and publication checks.
+
+The investigator's publisher requires
+`needs.detection.outputs.detection_success == 'true'` and passes that verdict as
+`GH_AW_DETECTION_SUCCESS`. `safeItem()` checks the exact string before reading
+agent output, refuses staged mode, and requires exactly one matching safe-output
+item. A successful detection job alone is insufficient.
 
 | Application job | GitHub permissions | Extra credential |
 | --- | --- | --- |
 | Monitor intake | Contents/issues read | None |
-| Monitor agent | Contents/issues read | Copilot inference credential |
+| Monitor assessment/controller | Contents/issues read; no issue writes | Copilot inference credential |
 | Monitor publisher | Contents/actions read, issues write | None |
 | Monitor notification | Contents/actions read; no issue write | Environment-scoped Teams webhook |
 | Investigator authorization/agent | Contents/issues read | Agent only: Copilot inference credential |
@@ -430,22 +678,28 @@ configuration. Organization-billed `copilot-requests: write` would be a separate
 reviewed configuration change and recompile, not an already enabled feature.
 Leave broad optional gh-aw credential overrides unset unless deliberately reviewed.
 
-The model is not pinned; generated configuration uses the Copilot model variables,
-falling back to `auto`. Authored agent execution limits are 20 minutes for monitor
-and 25 for investigator; the generated outer agent job is 60 minutes and detection
-10 minutes. Configure inference billing and budgets explicitly. Framework
+The model is not pinned; Copilot model variables fall back to `auto`.
+The monitor uses a 45-minute sweep budget, five-minute request timeout,
+55-minute engine timeout, and generated 60-minute outer job, allowing time to
+save/upload partial results and leaving unstarted issues unfinished.
+The investigator has a 25-minute authored limit and generated
+outer/detection limits. Configure inference billing and budgets explicitly. Framework
 agent/daily credit defaults (1,000/5,000, detection 400) are not deployment approval
 or a promise of a hard currency ceiling.
 
 Issue text, source, logs, and docs are untrusted evidence. Read-only MCP/token
 capabilities and absence of execution tools bound analysis, but the engine can
 still write local scratch/output files. Publishers run separately checked-out
-trusted helpers, not an agent-modified checkout. Detection and exact evidence
-checks do not prove semantic correctness or eliminate prompt injection.
+trusted helpers, not an agent-modified checkout. Direct file handoff without
+screening retains prompt-injection and classification risks. Schema, identity,
+exact-evidence, and action checks do not prove semantic correctness or replace
+screening; this is an explicit design tradeoff. Store source/quotes unmodified,
+but escape/control their presentation in public comments and notifications.
 
 ## 9. Validation and acceptance
 
 ```powershell
+npm ci --prefix tools\issue-maintainer --ignore-scripts --no-audit --no-fund
 node --test tools\issue-maintainer\automation.test.mjs
 gh aw compile issue-monitor issue-maintainer --strict --no-check-update --no-emit
 gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-maintainer.md .github\workflows\issue-monitor.lock.yml .github\workflows\issue-maintainer.lock.yml --rules=
@@ -457,11 +711,38 @@ Omit `--no-emit` to regenerate locks intentionally. Tests cover overlap/date
 validation, completion filtering/pruning/fallback, explicit incomplete checks,
 forced reassessment, command-level completion persistence, replay prevention, independent issue failures, partial-success
 digests, bounded Teams retries, authorization, and generated permission/cache/artifact
-boundaries. GitHub/Teams interactions are mocked; local validation does not
-establish live Actions execution, delivery, or model judgment quality.
+boundaries. GitHub/Teams interactions are mocked. Set `MONITOR_TEST_CLI` to an
+isolated CLI 1.0.105 executable to enable the real SDK/CLI fixture test; it uses
+temporary configuration, disables auto-update, and performs no live inference
+or GitHub writes. It exercises strict per-request schema forwarding and the
+production controller's custom-tool dispatch, not a real provider's constrained
+generation. Local validation does not establish hosted gateway/Actions execution,
+delivery, or model judgment quality.
+
+Focused coverage includes:
+
+- Newest-first order and strictly sequential execution; fresh sessions per issue,
+  no unrelated issue context, and at most three focused requests per session.
+- Native `responseSchema` forwarding with CLI 1.0.105 / SDK 1.0.28 through a local
+  fixture provider; explicit tool visibility and custom-tool dispatch.
+- Every stage's positive/negative/incomplete outcome; spam/duplicate early stops,
+  verified known-duplicate `no-finding`, and no later request after invalid output.
+- All final contract variants, rejecting conflicting fields, foreign/repeated
+  identities, malformed or missing files, unsafe paths, and oversized inputs.
+- Exact quote preservation, including mentions, URLs, Markdown, HTML-like text,
+  and Unicode, through SDK response, serialization, artifact, and publisher.
+- One aggregate upload and one publisher; per-issue failure isolation,
+  runner-loss/missing-output handling, partial successes, and forced ledger clearing.
+- Snapshot-based evidence validation without title/body/`updated_at` freshness
+  comparisons; retained closed-state, KeepOpen, label, and comment replay safeguards.
+- Direct monitor SDK responses and file handoff without AI screening; separate
+  investigator authorization, screening, report publication, and permissions.
+- Completion independent of Teams, notification bounds/retries, and no new alert
+  for known duplicates or already-present effects.
 
 Before upstream enablement, exercise controlled fork issues covering duplicate,
-regression, spam, no-action, stale reports, missing labels, partial failure, and
-failed-job reruns. Inspect false positives, inference cost, notification
+regression, spam, no-action, incomplete results, missing labels, partial failure,
+and failed-job reruns. Verify real provider schema compliance, proxy authentication,
+MCP gateway mounts/headers, and source-token isolation. Inspect false positives, inference cost, notification
 acceptance versus delivery, and command authorization. Required deployment
 labels remain `7.6-regression` and `7.7-regression`.
