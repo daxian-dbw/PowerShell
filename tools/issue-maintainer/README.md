@@ -1,0 +1,374 @@
+# PowerShell issue maintenance
+
+> **Implementation status:** The sequential SDK monitor and JSON-file handoff
+> are implemented. A local fixture verifies structured requests and controlled
+> tool calls through CLI 1.0.105 / SDK 1.0.28. Hosted Actions, live model judgments,
+> and Teams delivery still require fork validation.
+
+Two agentic workflows operate on the **hosting repository**. Test them in a fork
+with test issues before deploying upstream. A fork neither receives upstream
+comment events nor gains permission to change upstream issues.
+
+| Workflow | Trigger | Work and external effects |
+| --- | --- | --- |
+| Issue monitor | 05:17 and 17:17 UTC daily, or manual dispatch | Shallow intake; potential-duplicate comments, reported-regression labels, unmistakable-spam closure; short Teams alerts |
+| Issue investigator | A maintainer's `/issue-investigate` issue comment | Read-only source/test/history and online documentation analysis; a plain-language public investigation report |
+
+Neither agent edits source, opens PRs, assigns people, or automatically closes
+duplicates/questions. Neither agent executes reported reproductions, tests,
+builds, or bug-reproduction containers; gh-aw still uses infrastructure containers.
+Interactive use of the shared `issue-maintainer` agent remains
+proposal-only unless its host explicitly grants issue actions.
+
+See [Architecture and implementation details](ARCHITECTURE.md) for the job graph,
+trust boundaries, overlapping sweeps, digest delivery, and failure policy.
+
+Both workflows share the [issue-maintainer agent](../../.github/agents/issue-maintainer.agent.md),
+but load separate guidance: [issue-monitor](../../.github/skills/issue-monitor/SKILL.md)
+only for scheduled/manual monitor sweeps, and
+[issue-investigation](../../.github/skills/issue-investigation/SKILL.md) for
+interactive assistance and requested investigation. Interactive assistance remains
+proposal-only; only the hosted workflows' trusted publishers perform their
+explicitly permitted writes.
+
+## Scheduled monitor
+
+Each run selects **open issues created within the preceding 48 hours**,
+newest first, skipping issues in a small **completed-issue ledger**. Twice-daily
+sweeps overlap to retry unfinished issues without normally repeating successful
+checks. Existing bot comments, labels, and closed state prevent normal repeated
+actions when retries are necessary. Every eligible reassessment starts from
+current GitHub data; the completion ledger is the only cross-run bookkeeping.
+Closed issues remain eligible **duplicate targets**, not new action targets.
+
+The job sequence is:
+
+```text
+Intake: newest-first issue manifest; restore completion ledger
+  -> Assessment: one sequential controller, fresh Copilot session per issue
+       -> spam request -> duplicate request -> regression request
+       -> stop on a finding or incomplete assessment
+       -> write that issue's decision.json and snapshot.json
+  -> Upload all available issue folders as one assessment artifact
+  -> Publisher: process every issue independently in one job; save results/ledger
+  -> Notification: send one bounded Teams digest
+```
+
+The controller uses a custom gh-aw SDK driver with **Copilot CLI
+1.0.105 and SDK 1.0.28**, compiled with gh-aw v1.2.2. Each request supplies
+its own JSON Schema through `responseSchema`. The pinned runtime forwards the
+strict schema on each request; real provider compliance and judgment quality
+still need deployment evaluation.
+The controller hands JSON files directly to the publisher, without AI
+threat screening. The investigator uses a separate screened publication path.
+
+The model reads only the current issue and its discussion, plus relevant
+duplicate candidates during that stage; unrelated intake issues never share its
+session. It does not inspect source or run reproductions. Initially it sees the
+last 50 comments and must abstain if omitted context matters. One awaited loop
+guarantees newest-first sequential processing. Very busy
+windows may exceed the job budget; unstarted issues remain unfinished rather
+than receiving invented negative assessments. The controller has a 45-minute
+sweep budget and five-minute request timeout inside the 55-minute engine budget.
+Session creation/cleanup failures stop the loop if isolation cannot be confirmed.
+
+A narrow, read-only MCP source service retrieves reports and duplicate candidates.
+GitHub's read token stays in that service, outside the custom driver and model.
+The model has only two controlled duplicate-stage tools, not general GitHub,
+shell, file-editing, or source-reading tools. Search and candidate-read limits
+are enforced in code, not just prompts.
+
+Checks run **spam first, then duplicates, then regression**. A confident spam
+finding skips duplicate and regression checks. A strong duplicate finding skips
+the regression check. An incomplete check stops the sequence and leaves the
+issue for retry; it is not treated as a negative finding.
+
+After a negative spam check, an already-known duplicate stops before duplicate
+search or regression, without another comment or Teams alert. The controller
+recognizes the captured `Resolution-Duplicate` label or verifies a duplicate
+confirmation from a repository writer/maintainer/admin; this monitor's marked bot
+comment also qualifies. Reporter claims alone do not qualify. The final result is
+`no-finding`.
+Human recognition is deliberately conservative: the first nonblank line must
+explicitly say `Duplicate of #123` or `This issue is a duplicate of #123`
+(a full GitHub issue URL also qualifies). Quoted/code-block statements do not.
+
+### Results and file handoff
+
+The controller, not the model, constructs each final `decision.json`. Common
+fields are `schemaVersion: 1`, `repository`, `issue`, and `checks`:
+
+| `checks` | Contract |
+| --- | --- |
+| `has-finding` | Exactly one of `spam`, `duplicate`, or `regression` |
+| `no-finding` | No finding fields; includes verified already-known duplicates |
+| `incomplete` | Required `incompleteReason`, no finding fields; eligible for retry |
+
+A positive spam/duplicate result is finished even though later stages did not
+run. The controller enforces stage order internally and writes one terminal
+outcome. See [the full contracts and examples](ARCHITECTURE.md#decision-and-action-contract).
+
+Normally each issue folder contains two files:
+
+```text
+monitor-assessments/
+  142/
+    decision.json
+    snapshot.json
+  143/
+    decision.json
+    snapshot.json
+```
+
+The controller captures source text and retrieval metadata in `snapshot.json`,
+including any duplicate-candidate content used as evidence. Ordinary assessment
+errors go in `incompleteReason`; technical diagnostics stay in Actions logs,
+not a separate error file. Initial retrieval failure may leave only an incomplete
+decision. A crash may leave no decision; the publisher treats that issue as
+unfinished.
+Decision files are limited to 32 KiB, snapshots to 4 MiB, and the sweep's
+assessment data to 64 MiB. Oversized source material causes an incomplete result,
+not silently modified evidence.
+
+Large MCP responses can be stored in temporary gateway payload files. The
+controller restores the full response from the validated local path, never from
+preview text. These transport files are not assessment artifacts; invalid or
+oversized references produce incomplete assessments.
+
+An Actions step uploads all available folders once, after assessment. The single
+publisher downloads that artifact. Snapshots support exact-quotation validation
+and troubleshooting, not concurrent-edit detection. **The design assumes issues
+do not change between assessment and publication:** there is no freshness
+comparison or retry caused by intervening edits.
+
+### Action thresholds
+
+- **Potential duplicate:** the same specific behavior **and** matching
+  distinguishing reproduction/error/context details, with no material
+  contradiction. Read both reports, including discussion. Shared keywords or
+  subsystem alone never suffice. Candidates can be open or closed, must predate
+  the new issue, and must have been created within the preceding **21 days**.
+  At most three targets are mentioned. The comment calls out the shared behavior
+  and matching details, asks for maintainer confirmation, and never closes.
+- **Reported regression:** the discussion explicitly reports previously working
+  behavior becoming incorrect. Apply only `7.6-regression` / `7.7-regression`,
+  according to the **reported failing** versions (including preview/RC), never
+  the working baseline. Apply both when both are explicitly affected. An unclear
+  or other version gets a Teams heads-up without a guessed label. This does not
+  mean the regression was independently reproduced. A completed assessment
+  enters the ledger even when no release label can be applied; Teams delivery
+  remains best-effort.
+- **Spam:** unmistakably unrelated advertising, scams, or promotional content,
+  backed by an exact quote and specific reason. Close as not planned with a short
+  explanation and correction path. Terse/incomplete/non-English reports,
+  criticism, duplicates, and otherwise legitimate reports with an injected
+  instruction are not spam. Abstain on ambiguity or contrary human decisions.
+  The publisher also refuses spam closure when `KeepOpen` / `Keep Open` is set.
+
+These are evidence rules, not an uncalibrated model confidence percentage.
+The publisher checks manifest identity, per-file schemas, captured quotes,
+allowed labels, candidate dates, and action/replay safeguards before writes.
+These checks cannot prove the model's semantic judgment; evaluate actual
+decisions before enabling upstream.
+
+One trusted publisher runs after all assessments; assessment sessions never
+publish. Only that monitor job has `issues: write`. It has neither the Copilot
+inference credential nor the Teams secret. It consumes the assessment data files.
+No AI screening is performed for this monitor handoff; schema and evidence checks
+do not eliminate misclassification or prompt-injection risk. The investigator
+uses safe-output publication with explicit successful threat detection.
+Notifications run in another job with no issue-write token or AI credentials.
+One digest identifies new duplicate comments, added regression labels, spam
+closures, and report-only regressions. It does not forward raw issue output or
+spam links. Already-present labels/comments do not produce another action alert.
+
+### Failures and manual catch-up
+
+An issue enters the ledger only after **the sequential assessment finishes and
+any required GitHub actions succeed**. Checks intentionally skipped after a
+positive spam/duplicate finding do not block completion. Finding no strong
+duplicate, no established regression, or no unmistakable spam counts as success.
+Failed searches or unavailable essential discussion are explicitly `incomplete`,
+not negative findings. Any incomplete/failed check leaves the issue eligible to
+start again at spam next sweep; later checks are skipped for the current run.
+
+The ledger contains only issue IDs and creation timestamps, scoped to the hosting
+repository. It is restored/saved through a best-effort GitHub Actions cache.
+Cache misses, eviction, invalid contents, or cache-service failures cause checks
+to repeat, not monitoring to stop. Entries older than 30 days are pruned. Later
+edits do **not** invalidate completion. Teams delivery does **not** gate completion.
+No labels are added just to track whether an issue has been checked.
+
+If fetching an issue's comments fails, the assessment controller writes an
+incomplete decision and continues with the next issue. The publisher preserves
+that error in the results and leaves the issue uncompleted, including during
+forced reassessment.
+Failures to list the issue window itself still fail intake.
+
+Each issue's validation and actions run independently. A missing/malformed result,
+missing label, invalid action, or API failure is recorded in the job summary without
+blocking later issues. The publisher fails at the end if any issue failed, but
+still uploads its confirmed successes and errors. A corrupt repository/run
+manifest blocks publication; an individual missing, repeated, or foreign result
+never expands the manifest's scope or prevents valid other issues being handled.
+
+The `issue-monitor-input` artifact contains the intake manifest, and
+`issue-monitor-assessments` contains the per-issue decisions and snapshots.
+`issue-monitor-results` contains `monitor-results.json`, the full
+`monitor-digest.md`, and a copy
+of `monitor-completed.json`, including completions from a partially failed batch.
+A separate `issue-monitor-ledger-input` artifact passes the starting ledger only
+to the trusted publisher, not the agent. Artifacts default to 14-day retention;
+repository/gh-aw settings may override it. Future sweeps restore the cache, not
+artifact history.
+
+The notification job runs even after per-issue publication failures when results
+were uploaded. It makes up to three attempts to send one digest, waiting two and
+then four seconds between failures. If delivery still
+fails, the job fails; download the digest for manual delivery. A later sweep does
+not automatically retry that digest. No new actions/findings means no Teams call.
+The serialized JSON payload is capped at 24 KiB, leaving headroom below Teams'
+approximately 28 KB message limit. Oversized digests omit whole findings and
+include an omitted count and directions to the full artifact; the run link and
+error count remain. UTF-8 and JSON escaping count toward the cap. The retained
+digest is not truncated.
+
+Artifact names are stable within each run, so **Re-run failed jobs** can reuse a
+successful producer's artifact. Retrying notification may duplicate delivery if
+an earlier response was lost. Rerunning publication rebuilds and overwrites that
+run's results; download an earlier digest first if needed. A fresh sweep is
+preferable when an operator wants to assess newer issue content.
+
+The intentional tradeoff is simpler operation, not perfect recovery: an accepted
+GitHub write with a lost response, a killed job, or failed Teams delivery can
+leave a missed alert. HTTP acceptance is not proof of Teams channel delivery;
+inspect flow history. If an issue is reassessed (through retries, cache loss, or
+manual override), removing its bot comment/label can allow the action again.
+No exactly-once guarantee is made.
+
+For an outage longer than 48 hours, or a busy window needing smaller batches,
+manually run **Issue monitor** on the default branch and set inclusive UTC ISO
+timestamps, for example:
+
+```text
+since: 2026-12-01T00:00:00Z
+until: 2026-12-02T00:00:00Z
+```
+
+Either input is optional: `until` defaults to now and `since` to 48 hours before
+`until`. Set **`ignore_completed: true`** to reassess completed issues in the
+selected range, including after edits. Failed reassessments remove those selected
+issues from the saved completion set; successful ones are recorded again.
+Invalid dates, reversed ranges, and future end times fail visibly.
+The duplicate-target cutoff remains 21 days before the current sweep, even for
+historical intake. Only unfinished issues are reconsidered automatically while
+they remain in the selected creation-time window. A protected notification
+environment awaiting approval stalls the serialized run; staff it accordingly.
+
+## Maintainer-requested investigation
+
+Users with repository **write**, **maintain**, or **admin** permission can post:
+
+```text
+/issue-investigate
+Please explain the parameter-binding code path and whether the proposed cause fits.
+```
+
+The command must be the first line of an issue comment. The compiler listens to
+both created and edited comment events; a matching edit can start analysis.
+The workflow rejects PRs, bots, unsupported command options, and commands edited
+after the triggering event. Reports are deduplicated by command comment ID, so
+editing an already served command does not update or duplicate its report; submit
+a new command comment for a new report. The compiler's role filter and a deterministic
+live-permission check both run before analysis. Publication rechecks permission
+and the live command, and posts once per command comment.
+
+Investigation is **always read-only static analysis**. Questions and routing
+requests do not automatically require source investigation. When needed, the
+agent autonomously follows relevant source, tests, history, and documentation; it does not execute
+issue code, repros, tests, or builds, even if a maintainer asks. There is no
+execution option or reproduction workflow. Unsupported command options are rejected.
+When runtime evidence is necessary, the report identifies what a maintainer needs
+to verify manually.
+
+The workflow uses the public
+[Microsoft Learn MCP server](https://learn.microsoft.com/en-us/training/support/mcp)
+at `https://learn.microsoft.com/api/mcp`, with only `microsoft_docs_search` and
+`microsoft_docs_fetch` allowed. No additional authentication secret is needed.
+GitHub-hosted documentation is also available through the read-only repository
+tools. External searches use only public product/concept keywords, never issue
+bodies, private code, logs, or credentials. Retrieved content remains untrusted
+evidence. If a source is unavailable, the agent must disclose that limitation,
+not fabricate a citation or enable more tools.
+
+The public report explains what was found, supporting source/documentation links,
+uncertainty, and the next step. It explicitly states that no repro was executed
+and distinguishes a likely cause from a verified one. Investigation does not
+label/close issues or send Teams messages.
+
+## Deployment
+
+1. Review the agent, skills, helper, authored Markdown, and compiled locks.
+   Install `gh-aw` if absent; the compiler version is **v1.2.2**.
+   The monitor pins CLI 1.0.105 and SDK 1.0.28. Review the separate read-only
+   source-service container and pinned dependencies as part of the deployment.
+2. Configure `COPILOT_GITHUB_TOKEN` per the
+   [gh-aw authentication reference](https://github.github.com/gh-aw/reference/auth/).
+   No GitHub write credentials or Teams webhook belong in the agent prompt.
+   Avoid broad optional `GH_AW_GITHUB_TOKEN` overrides that would expand reads.
+3. Configure `GH_AW_DEFAULT_MAX_AI_CREDITS` and
+   `GH_AW_DEFAULT_MAX_DAILY_AI_CREDITS`. A runtime timeout is not a monetary budget.
+4. Ensure the repository already has `7.6-regression` and `7.7-regression`.
+5. Create a Teams **Workflows / Power Automate** HTTPS webhook accepting a JSON
+   `text` field. Put `TEAMS_WEBHOOK_URL` in the GitHub environment
+   `issue-maintainer-notifications`, not a repository-wide copy. Restrict that
+   environment to the default branch and configure reviewers as appropriate.
+   Supported endpoints are under `*.logic.azure.com` and
+   `*.api.powerplatform.com`. Tenant authentication may need extra configuration.
+6. Deploy on the hosting repository's default branch through normal review.
+   Enable scheduled workflows explicitly when testing in a fork. These changes
+   do not configure secrets, deploy workflows, or mutate live issues locally.
+7. Test real Actions invocations on controlled fork issues and inspect Teams
+   flow history before enabling upstream. Evaluate false duplicate/spam decisions,
+   version attribution, prompt injection, costs, retries, and repeat comments.
+
+The compiler reports the monitor's `TEAMS_WEBHOOK_URL` dependency. It is
+restricted to the trusted protected notification job and existing validated HTTPS
+sender. The completion cache uses the SHA-pinned `actions/cache` restore/save
+actions; it holds no credentials or issue text. Review the generated manifest
+and cache configuration as part of deployment.
+
+## Development and validation
+
+From the repository root:
+
+```powershell
+npm ci --prefix tools\issue-maintainer --ignore-scripts --no-audit --no-fund
+gh aw compile issue-monitor issue-maintainer --strict --no-check-update
+node --test tools\issue-maintainer\automation.test.mjs
+gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-maintainer.md --rules=
+```
+
+Node.js 20.19+ is required. The driver and tests use the locked SDK/MCP packages;
+the trusted publishers still use only built-in modules. No PowerShell runtime
+is needed for helper tests.
+The package overrides transitive Zod to 4.6.7 to address
+[GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+while retaining the pinned SDK versions.
+
+Set `MONITOR_TEST_CLI` to an isolated CLI 1.0.105 executable to include the optional
+runtime test. It disables auto-update, uses temporary configuration and a local
+fixture provider, and exercises strict-schema forwarding plus the production
+controller's custom-tool dispatch. It makes no GitHub writes or live inference
+requests. Without that variable the runtime case is explicitly skipped.
+Tests do not establish live model judgment quality, Microsoft Learn MCP
+availability, hosted gateway/Actions deployment, or Teams delivery.
+
+Edit Markdown workflow definitions and shared instructions, then recompile.
+Never edit generated `.lock.yml` files by hand. Review
+`.github/aw/actions-lock.json` with compiler updates.
+
+`gh aw lint --rules` checks authored/generated ASTs. Older actionlint versions
+may not recognize generated GitHub.com `queue`, `cache-mode`, or
+`job.workflow_ref`/`job.workflow_sha` fields; keep compiler protections rather
+than removing them to satisfy an old schema.

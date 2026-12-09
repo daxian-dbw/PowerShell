@@ -5,3 +5,4 @@ CHANGELOG.md merge=union
 *.sh text eol=lf
 testablescript.ps1 text eol=lf
 TestFileCatalog.txt text eol=lf
+.github/workflows/*.lock.yml linguist-generated=true
