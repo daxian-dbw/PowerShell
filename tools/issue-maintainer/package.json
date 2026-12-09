@@ -8,5 +8,8 @@
   "dependencies": {
     "@github/copilot-sdk": "1.0.28",
     "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "overrides": {
+    "zod": "4.6.7"
   }
 }

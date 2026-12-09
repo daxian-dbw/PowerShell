@@ -352,6 +352,9 @@ gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-maintainer
 Node.js 20.19+ is required. The driver and tests use the locked SDK/MCP packages;
 the trusted publishers still use only built-in modules. No PowerShell runtime
 is needed for helper tests.
+The package overrides transitive Zod to 4.6.7 to address
+[GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)
+while retaining the pinned SDK versions.
 
 Set `MONITOR_TEST_CLI` to an isolated CLI 1.0.105 executable to include the optional
 runtime test. It disables auto-update, uses temporary configuration and a local
