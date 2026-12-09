@@ -34,7 +34,8 @@ Respect existing human decisions and do not repeat an unchanged bot response.
 The scheduled issue-monitor workflow performs shallow issue assessment. Its trusted
 publisher can comment on strong potential duplicates, apply only 7.6-regression
 and 7.7-regression for reported affected versions, and close unmistakable unrelated
-promotion/scams. It notifies maintainers separately through Teams. Those grants
+promotion/scams. A separate trusted job posts a digest to the dedicated alerts
+issue, which the GitHub app can forward to Teams. Those grants
 do not apply to ordinary interactive sessions or investigation.
 
 The issue-maintainer workflow accepts /issue-investigate from maintainers and

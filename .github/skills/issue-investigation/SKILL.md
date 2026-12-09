@@ -84,7 +84,7 @@ check needed rather than claiming success or failure.
 ## Respond in the correct context
 
 Interactive assistance is proposal-only: do not post comments, label/close issues,
-or send Teams messages. Answer the maintainer's question first; include evidence,
+or send maintainer alerts. Answer the maintainer's question first; include evidence,
 material uncertainty, suggested routing or a public reply only when useful, and
 a concrete next step. Do not require a fixed classification assessment for every
 request. If an equivalent answer already exists, say "no new response needed."
@@ -103,5 +103,5 @@ classification assessment:
 
 Use accessible language, not an internal classification essay. A blocked
 investigation should explain the limitation and useful next step. Investigation
-does not close/label issues or send Teams messages; scheduled intake owns those
+does not close/label issues or send maintainer alerts; scheduled intake owns those
 narrowly granted actions.

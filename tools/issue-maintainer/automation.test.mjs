@@ -14,7 +14,6 @@ import { assess, connectSource } from './monitor-assess.mjs';
 import { limits, responseSchema, sourceText, validateDecision, validateManifest, validateResponse } from './monitor-contract.mjs';
 import { captureIssue, knownDuplicate, sourceService } from './monitor-source.mjs';
 import { apply, assessmentReader, completedLedger, digest, notify, prepare, selectIssues, sweepWindow } from './monitor.mjs';
-import { sendTeams } from './teams.mjs';
 
 Object.assign(process.env, {
     GITHUB_REPOSITORY: 'owner/repo', GITHUB_RUN_ID: '123', GITHUB_SERVER_URL: 'https://github.com',
@@ -99,6 +98,9 @@ test('sweep windows and newest-first intake preserve overlap, filtering, and for
     assert.equal(input.issues.length, 29);
     assert.deepEqual(Object.keys(input.issues[0]).sort(), ['created_at', 'number']);
     assert.equal((await prepare(manifest().window, request, { completed: { 129: created } }, true)).issues.length, 30);
+    const withoutAlerts = await prepare(manifest().window, request, { completed: {} }, true, '129');
+    assert.equal(withoutAlerts.issues.length, 29);
+    assert.ok(!withoutAlerts.issues.some(entry => entry.number === 129));
 });
 
 test('intake deduplicates overlapping API pages before manifest validation', async () => {
@@ -597,29 +599,105 @@ test('file-based apply command saves partial completions before failing, without
     assert.ok(existsSync(join(root, 'monitor-digest.md')));
 });
 
-test('Teams preserves partial successes, bounds serialized bytes, and retries at most three times', async () => {
+test('digest groups findings into one linked bullet per issue with single-newline list separators', () => {
+    const result = { repository: 'owner/repo', runUrl: 'https://github.com/owner/repo/actions/runs/123',
+        actions: [
+            { issue: 42, duplicate: duplicate() },
+            { issue: 42, regression: regression() },
+            { issue: 43, spam: true },
+        ], errors: [] };
+    assert.equal(digest(result), [
+        '## PowerShell issue monitor',
+        '',
+        `[View workflow run](${result.runUrl})`,
+        '',
+        '- [#42](https://github.com/owner/repo/issues/42): Potential duplicate of '
+            + '[#40](https://github.com/owner/repo/issues/40): Parameter binding throws the same exception '
+            + 'Reported regression (7.6): Parameter binding fails in 7.6 after working in 7.5. Not independently reproduced.',
+        '- [#43](https://github.com/owner/repo/issues/43): Closed as unmistakably unrelated promotion/scam.',
+    ].join('\n'));
+});
+
+test('digest publication preserves partial successes, bounds comment bytes, and retries at most three times', async () => {
     const result = { repository: 'owner/repo', runUrl: 'https://github.com/owner/repo/actions/runs/123',
         actions: Array.from({ length: 40 }, (_, index) => ({ issue: 100 + index,
             regression: { ...regression(), summary: '\u56de\u5f52"\\\n'.repeat(200) } })),
         errors: [{ issue: 44, message: 'Temporary API failure' }] };
-    const payloads = [];
+    const bodies = [];
     const waits = [];
-    await notify(result, 'webhook', async payload => {
-        payloads.push(payload);
-        if (payloads.length < 3) {
-            throw new Error('Teams unavailable');
+    await notify(result, '9', async (path, method, value) => {
+        if (method === 'POST') {
+            assert.equal(path, '/repos/owner/repo/issues/9/comments');
+            bodies.push(value.body);
+            if (bodies.length < 3) {
+                throw new Error('GitHub unavailable');
+            }
+            return {};
         }
+        if (path === '/repos/owner/repo/issues/9') {
+            return { number: 9, locked: true, state: 'closed' };
+        }
+        assert.fail(`Unexpected API request: ${path}`);
     }, async milliseconds => waits.push(milliseconds));
-    assert.equal(payloads.length, 3);
+    assert.equal(bodies.length, 3);
     assert.deepEqual(waits, [2000, 4000]);
-    assert.deepEqual(payloads[0], payloads[2]);
-    assert.ok(Buffer.byteLength(JSON.stringify(payloads[0])) <= 24 * 1024);
-    assert.ok(Buffer.byteLength(JSON.stringify({ text: digest(result) })) > 24 * 1024);
-    assert.match(payloads[0].text, /additional finding\(s\) omitted/);
-    assert.ok(payloads[0].text.includes('1 issue(s) failed'));
-    await notify({ ...result, actions: [] }, undefined, async () => assert.fail('No empty notification'));
-    await assert.rejects(notify(result, 'webhook', async () => { throw new Error('Still unavailable'); }, async () => {}),
-        /Still unavailable/);
+    assert.equal(bodies[0], bodies[2]);
+    assert.ok(Buffer.byteLength(bodies[0]) <= 60 * 1024);
+    assert.ok(Buffer.byteLength(digest(result)) > 60 * 1024);
+    assert.match(bodies[0], /additional finding\(s\) omitted/);
+    assert.ok(bodies[0].includes('1 issue(s) failed'));
+    assert.ok(bodies[0].includes(result.runUrl));
+    assert.ok(!bodies[0].includes('<!--'));
+    assert.ok(!digest(result).includes('additional finding(s) omitted'));
+});
+
+test('digest publication validates destination and run, skips empty notifications, and surfaces failures', async () => {
+    const result = { repository: 'owner/repo', runUrl: 'https://github.com/owner/repo/actions/runs/123',
+        actions: [{ issue: 42, spam: true }], errors: [] };
+    const unexpected = async () => assert.fail('Unexpected API request');
+    await notify({ ...result, actions: [] }, undefined, unexpected);
+    for (const target of [undefined, '', '0', '-1', '9/path', 'other/repo#9', '9007199254740992']) {
+        await assert.rejects(notify(result, target, unexpected), /issue number|ISSUE_MONITOR_ALERTS_ISSUE/);
+    }
+    await assert.rejects(notify({ ...result, repository: 'other/repo' }, '9', unexpected));
+    await assert.rejects(notify({ ...result, runUrl: result.runUrl + '4' }, '9', unexpected));
+    await assert.rejects(notify(result, '9', async () => ({ number: 9, pull_request: {} })), /must be an issue/);
+    await assert.rejects(notify(result, '9', async () => ({ number: 10 })), /must be an issue/);
+    await assert.rejects(notify(result, '9', async () => { throw new Error('Cannot read destination'); }),
+        /Cannot read destination/);
+    let attempts = 0;
+    await assert.rejects(notify(result, '9', async (path, method) => {
+        if (path === '/repos/owner/repo/issues/9') {
+            return { number: 9 };
+        }
+        if (method === 'POST') {
+            attempts++;
+            throw new Error('Comment failed');
+        }
+        return [];
+    }, async () => {}), /Comment failed/);
+    assert.equal(attempts, 3);
+});
+
+test('digest publication posts directly without reading comment history, including on reruns', async () => {
+    const result = { repository: 'owner/repo', runUrl: 'https://github.com/owner/repo/actions/runs/123',
+        actions: [{ issue: 42, spam: true }], errors: [] };
+    let writes = 0;
+    const request = async (path, method, value) => {
+        if (path === '/repos/owner/repo/issues/9') {
+            return { number: 9, locked: true };
+        }
+        if (method === 'POST') {
+            writes++;
+            assert.equal(path, '/repos/owner/repo/issues/9/comments');
+            assert.equal(value.body, digest(result));
+            return {};
+        }
+        assert.fail(`Unexpected API request: ${path}`);
+    };
+    await notify(result, '9', request, async () => {});
+    await notify(result, '9', request);
+    assert.equal(writes, 2);
 });
 
 const commandEvent = (line = '/issue-investigate') => ({
@@ -660,24 +738,6 @@ test('publication replay only recognizes trusted bot markers', async () => {
     }
 });
 
-test('Teams transport preserves payload, refuses redirects, and does not expose webhook secrets', async () => {
-    const payload = { text: 'Reported regression in 7.6; not independently reproduced.' };
-    await sendTeams(payload, 'https://example.logic.azure.com/test?sig=secret', async (url, options) => {
-        assert.equal(options.redirect, 'error');
-        assert.deepEqual(JSON.parse(options.body), payload);
-        assert.ok(!options.body.includes('secret'));
-        return { ok: true, status: 202 };
-    });
-    for (const webhook of ['https://attacker.example/test', 'https://user:secret@example.logic.azure.com/test']) {
-        await assert.rejects(sendTeams(payload, webhook), /Teams Workflows/);
-    }
-    await assert.rejects(sendTeams(payload, 'malformed-webhook-secret'),
-        error => error.message.includes('TEAMS_WEBHOOK_URL') && !String(error.stack).includes('malformed-webhook-secret'));
-    await assert.rejects(sendTeams(payload, 'https://example.logic.azure.com/test', async () => ({ ok: false, status: 429 })), /HTTP 429/);
-    await assert.rejects(sendTeams(payload, 'https://example.logic.azure.com/test?sig=secret', async () => { throw new Error('secret'); }),
-        error => error.message.includes('Teams delivery failed') && !String(error.stack).includes('secret'));
-});
-
 const workflow = name => readFileSync(new URL(`../../.github/workflows/${name}.lock.yml`, import.meta.url), 'utf8');
 const job = (lock, name) => lock.slice(lock.indexOf(`\n  ${name}:`) + 1).split(/\n  [\w-]+:\r?\n/)[0];
 test('compiled monitor pins the SDK driver, disables screening, and publishes only once after assessment', () => {
@@ -698,9 +758,14 @@ test('compiled monitor pins the SDK driver, disables screening, and publishes on
     assert.match(publisher, /needs:\s+- agent\s+- intake/);
     assert.match(publisher, /name: issue-monitor-assessments\s+path: monitor-assessments/);
     assert.match(publisher, /issues: write/);
-    assert.doesNotMatch(publisher, /COPILOT_GITHUB_TOKEN|TEAMS_WEBHOOK_URL|GH_AW_DETECTION_SUCCESS/);
+    assert.doesNotMatch(publisher, /COPILOT_GITHUB_TOKEN|secrets\.|GH_AW_DETECTION_SUCCESS/);
     assert.match(publisher, /if: always\(\) && hashFiles\('monitor-results.json'\) != ''/);
-    assert.match(job(lock, 'notify'), /needs.publish.outputs.url != ''/);
+    const notification = job(lock, 'notify');
+    assert.match(notification, /needs.publish.outputs.url != ''/);
+    assert.match(notification, /issues: write/);
+    assert.match(notification, /GH_TOKEN: \$\{\{ github.token \}\}/);
+    assert.match(notification, /ISSUE_MONITOR_ALERTS_ISSUE: \$\{\{ vars.ISSUE_MONITOR_ALERTS_ISSUE \}\}/);
+    assert.doesNotMatch(notification, /environment:|secrets\.|COPILOT_GITHUB_TOKEN|webhook/i);
     assert.match(job(lock, 'intake'), /IGNORE_COMPLETED: \$\{\{ inputs.ignore_completed \}\}/);
 });
 
