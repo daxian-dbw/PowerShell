@@ -101,6 +101,21 @@ test('sweep windows and newest-first intake preserve overlap, filtering, and for
     assert.equal((await prepare(manifest().window, request, { completed: { 129: created } }, true)).issues.length, 30);
 });
 
+test('intake deduplicates overlapping API pages before manifest validation', async () => {
+    const first = Array.from({ length: 100 }, (_, index) => ({ ...issue, number: 200 - index }));
+    const overlap = { ...first.at(-1), title: 'Repeated page boundary entry' };
+    const second = [overlap, { ...issue, number: 100 }];
+    const requests = [];
+    const input = await prepare(manifest().window, async path => {
+        requests.push(path);
+        return path.endsWith('page=1') ? first : second;
+    });
+    validateManifest(input, { repository: 'owner/repo', runId: '123' });
+    assert.equal(requests.length, 2);
+    assert.deepEqual(input.issues.map(item => item.number),
+        Array.from({ length: 101 }, (_, index) => 200 - index));
+});
+
 test('source capture preserves latest 50 comments and raw evidence without truncation mutation', async () => {
     const raw = '@reporter: worked in 7.5, fails in 7.6.\n<!-- original evidence -->\n\u{1f600} https://example.invalid/path';
     const captured = await captureIssue('owner/repo', 42, async path => {
@@ -700,6 +715,8 @@ test('compiled investigator retains read-only tools and its explicit detection-g
     assert.match(job(lock, 'publish_investigation'), /needs.detection.outputs.detection_success == 'true'/);
     assert.match(job(lock, 'publish_investigation'), /GH_AW_DETECTION_SUCCESS: \$\{\{ needs.detection.outputs.detection_success \}\}/);
     assert.doesNotMatch(job(lock, 'agent'), /^\s+(?:issues|contents|pull-requests|actions|discussions): write\b/m);
+    assert.doesNotMatch(job(lock, 'agent'), /--allow-tool\s+['"]?write\b/);
+    assert.doesNotMatch(job(lock, 'agent'), /--allow-all-paths\b/);
 });
 
 test('pinned real SDK and CLI forward per-request strict schemas to a local fixture provider',

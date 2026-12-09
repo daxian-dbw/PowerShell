@@ -67,12 +67,16 @@ export function selectIssues(issues, window, completed = {}, ignoreCompleted = f
 export async function prepare(window, request = api, ledger = completedLedger(context().repository), ignoreCompleted = false) {
     const { repository } = context();
     const now = Date.now();
-    const recent = [];
+    const recent = new Map();
     let complete = false;
     for (let page = 1; page <= 100; page++) {
         const batch = await request(`/repos/${repository}/issues?state=all&sort=created&direction=desc&per_page=100&page=${page}`);
         assert.ok(Array.isArray(batch), 'Expected issue list');
-        recent.push(...batch);
+        for (const issue of batch) {
+            if (!recent.has(issue.number)) {
+                recent.set(issue.number, issue);
+            }
+        }
         if (batch.length < 100 || batch.some(issue => Date.parse(issue.created_at) < Date.parse(window.since))) {
             complete = true;
             break;
@@ -82,7 +86,7 @@ export async function prepare(window, request = api, ledger = completedLedger(co
     return {
         schemaVersion: 1, repository, runId: process.env.GITHUB_RUN_ID,
         startedAt: new Date(now).toISOString(), window, duplicateSince: new Date(now - 21 * day).toISOString(),
-        issues: selectIssues(recent, window, ledger.completed, ignoreCompleted)
+        issues: selectIssues([...recent.values()], window, ledger.completed, ignoreCompleted)
             .map(({ number, created_at }) => ({ number, created_at })),
     };
 }

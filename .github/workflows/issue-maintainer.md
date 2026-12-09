@@ -21,6 +21,7 @@ imports:
 tools:
   bash: false
   cli-proxy: false
+  edit: false
   github:
     mode: local
     read-only: true

@@ -123,6 +123,7 @@ concerns. The investigator uses a detection-gated safe-output path.
 - The REST reader lists issues with `state=all`, descending creation time, and
   excludes PRs and closed issues from assessment. It stops after reaching older
   entries or the final page. Incomplete retrieval after 100 pages of 100 fails.
+  Repeated issue numbers across overlapping API pages are deduplicated.
 - All uncompleted open issues in the selected range are included, ordered by
   descending creation time, then descending issue number. Very busy windows may
   require smaller manual ranges.
