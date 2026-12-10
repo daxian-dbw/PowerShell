@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { authorize, postOnce, safeItem } from './github.mjs';
-import { assess, connectSource } from './monitor-assess.mjs';
+import { assess, connectSource, reportAssessment } from './monitor-assess.mjs';
 import { limits, responseSchema, sourceText, validateDecision, validateManifest, validateResponse } from './monitor-contract.mjs';
 import { captureIssue, knownDuplicate, sourceService } from './monitor-source.mjs';
 import { apply, assessmentReader, completedLedger, digest, notify, prepare, selectIssues, sweepWindow } from './monitor.mjs';
@@ -336,6 +336,78 @@ test('source gateway transport preserves raw JSON, authentication headers, and e
     await assert.rejects(source.call('payload_fixture', {}), /Stored source failure/);
 });
 
+test('assessment handoff emits a terminal safe output and surfaces reporting failures', { timeout: 15000 }, async t => {
+    const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+    const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
+    const { CallToolRequestSchema } = await import('@modelcontextprotocol/sdk/types.js');
+    for (const fixture of [
+        { name: 'no finding', type: 'noop', response: response(), processed: 1, failures: 0 },
+        { name: 'finding', type: 'noop', response: response('has-finding', spam()), processed: 1, failures: 0 },
+        { name: 'empty intake', type: 'noop', numbers: [], processed: 0, failures: 0 },
+        { name: 'incomplete', type: 'report_incomplete',
+            response: response('incomplete', null, 'Essential context is unavailable'), processed: 1, failures: 1 },
+        { name: 'unstarted', type: 'report_incomplete', budget: 1, processed: 0, failures: 0 },
+        { name: 'reporting failure', response: response(), processed: 1, failures: 0, reject: true },
+    ]) {
+        await t.test(fixture.name, async t => {
+            const root = workspace(t);
+            const safeOutputs = join(root, 'safe-outputs.jsonl');
+            const server = new Server({ name: 'fixture-safeoutputs', version: '1.0.0' }, { capabilities: { tools: {} } });
+            let calls = 0;
+            server.setRequestHandler(CallToolRequestSchema, async request => {
+                calls++;
+                if (fixture.reject) {
+                    return { isError: true, content: [{ type: 'text', text: 'Cannot record terminal output' }] };
+                }
+                assert.equal(request.params.name, fixture.type);
+                assert.deepEqual(Object.keys(request.params.arguments), [fixture.type === 'noop' ? 'message' : 'reason']);
+                writeFileSync(safeOutputs, `${JSON.stringify({ type: request.params.name, ...request.params.arguments })}\n`,
+                    { flag: 'wx' });
+                return { content: [{ type: 'text', text: 'Terminal output recorded' }] };
+            });
+            const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => 'completion-fixture' });
+            await server.connect(transport);
+            const http = createServer(async (request, response) => {
+                assert.equal(request.headers.authorization, 'Bearer fixture-token');
+                let body = '';
+                for await (const chunk of request) {
+                    body += chunk;
+                }
+                await transport.handleRequest(request, response, body ? JSON.parse(body) : undefined);
+            });
+            await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+            t.after(async () => {
+                await server.close();
+                http.closeAllConnections();
+                await new Promise(resolve => http.close(resolve));
+            });
+            const input = manifest(fixture.numbers);
+            const result = await assess(input, {
+                client: fakeClient(async () => fixture.response), source: defaultSource,
+                output: join(root, 'assessments'), instructions: '', log: () => {},
+                ...(fixture.budget ? { budget: fixture.budget } : {}),
+            });
+            assert.deepEqual(result, { processed: fixture.processed, failures: fixture.failures });
+            const report = () => reportAssessment({
+                type: 'http', url: `http://127.0.0.1:${http.address().port}/mcp`,
+                headers: { Authorization: 'Bearer fixture-token' },
+            }, result, input.issues.length);
+            if (fixture.reject) {
+                await assert.rejects(report(), /Assessment completion report failed: Cannot record terminal output/);
+                assert.ok(!existsSync(safeOutputs));
+            } else {
+                await report();
+                const item = JSON.parse(readFileSync(safeOutputs, 'utf8'));
+                assert.equal(item.type, fixture.type);
+                const text = item.message ?? item.reason;
+                assert.ok(text.includes(`${fixture.processed}/${input.issues.length} issue(s) processed`));
+                assert.ok(text.includes(`${fixture.failures} incomplete, ${input.issues.length - fixture.processed} unstarted`));
+            }
+            assert.equal(calls, 1, 'Only one terminal signal is allowed');
+        });
+    }
+});
+
 test('controller uses isolated sequential sessions, focused schemas, and early stops for each stage', async t => {
     const root = workspace(t);
     const raw = '@reporter: worked in 7.5, fails in 7.6.\n<!-- original evidence -->\n\u{1f600} https://example.invalid/path';
@@ -434,8 +506,9 @@ test('controller leaves unstarted issues unfinished at the time budget', async t
         clock += 90000;
         return response('has-finding', spam());
     });
-    await assess(manifest([43, 42]), { client, source: defaultSource, output: root, instructions: '',
+    const result = await assess(manifest([43, 42]), { client, source: defaultSource, output: root, instructions: '',
         requestTimeout: 1000, budget: 120000, now: () => clock, log: () => {} });
+    assert.deepEqual(result, { processed: 1, failures: 0 });
     assert.equal(client.calls.length, 1);
     assert.ok(!existsSync(join(root, '42', 'decision.json')));
 });

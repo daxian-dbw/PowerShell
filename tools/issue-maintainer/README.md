@@ -145,6 +145,13 @@ and troubleshooting, not concurrent-edit detection. **The design assumes issues
 do not change between assessment and publication:** there is no freshness
 comparison or retry caused by intervening edits.
 
+After assessment and SDK/source cleanup, the controller sends gh-aw a terminal
+safe output. A fully assessed intake (including an empty intake) produces `noop`:
+no issue actions are requested through gh-aw's safe-output publisher, because
+the separate publisher owns those actions. Incomplete or unstarted issues
+produce `report_incomplete` instead. Reporting failures remain workflow errors;
+an exit code of zero alone does not establish a completed handoff.
+
 ### Action thresholds
 
 - **Potential duplicate:** the same specific behavior **and** matching
