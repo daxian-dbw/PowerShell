@@ -673,11 +673,13 @@ flowchart TD
 
 The command must be the first line without options; later lines narrow the
 question. Human repository writers, maintainers, and admins are admitted.
-Created and edited comment events can trigger analysis. Both authorization and
+Only new comment events trigger the workflow; comment edits do not create a
+run. The pre-activation job condition filters ordinary comments and pull
+requests before allocating a runner. Both authorization and
 publication require the live body, author, and `updated_at` to match the event.
 Edited/deleted commands or revoked permission prevent publication.
-One marker per comment ID means an already-served edit does not produce a new
-report; submit a new command comment for another investigation.
+One marker per comment ID prevents a rerun from duplicating a report; submit
+a new command comment for another investigation.
 
 GitHub MCP exposes read-only repos/issues/labels tools. Microsoft Learn MCP at
 `https://learn.microsoft.com/api/mcp` exposes only `microsoft_docs_search` and

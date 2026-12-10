@@ -2,17 +2,23 @@
 name: Issue investigator
 description: Investigate an issue through read-only source and online documentation analysis, then publish findings.
 on:
-  slash_command:
-    name: issue-investigate
-    events: [issue_comment]
+  issue_comment:
+    types: [created]
   roles: [admin, maintainer, write]
   reaction: none
   status-comment: false
-if: github.event_name == 'issue_comment' && !github.event.issue.pull_request
+if: >-
+  !github.event.issue.pull_request &&
+  (github.event.comment.body == '/issue-investigate' ||
+  startsWith(github.event.comment.body, '/issue-investigate ') ||
+  startsWith(github.event.comment.body, format('/issue-investigate{0}', fromJSON('"\n"'))) ||
+  startsWith(github.event.comment.body, format('/issue-investigate{0}', fromJSON('"\r\n"'))))
 permissions:
   contents: read
   issues: read
 engine: copilot
+# Preserve gh-aw's daily-budget exemption for maintainer-invoked commands.
+max-daily-ai-credits: -1
 timeout-minutes: 25
 network:
   allowed: [defaults, learn.microsoft.com]
