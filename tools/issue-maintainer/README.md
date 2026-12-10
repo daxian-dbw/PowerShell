@@ -306,14 +306,19 @@ Users with repository **write**, **maintain**, or **admin** permission can post:
 Please explain the parameter-binding code path and whether the proposed cause fits.
 ```
 
-The command must be the first line of an issue comment. The compiler listens to
-both created and edited comment events; a matching edit can start analysis.
+The command must be the first line of a new issue comment. Editing a comment
+does not trigger this workflow. Other new comments may still appear as skipped
+runs: the workflow checks for the command and excludes pull requests before
+starting a runner.
 The workflow rejects PRs, bots, unsupported command options, and commands edited
 after the triggering event. Reports are deduplicated by command comment ID, so
-editing an already served command does not update or duplicate its report; submit
+rerunning an already served command does not duplicate its report; submit
 a new command comment for a new report. The compiler's role filter and a deterministic
 live-permission check both run before analysis. Publication rechecks permission
 and the live command, and posts once per command comment.
+
+The investigator retains its per-run inference budget but does not apply the
+daily AI-credit guardrail to maintainer commands.
 
 Investigation is **always read-only static analysis**. Questions and routing
 requests do not automatically require source investigation. When needed, the

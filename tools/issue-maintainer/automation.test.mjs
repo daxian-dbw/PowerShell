@@ -935,6 +935,20 @@ test('compiled monitor pins the SDK driver, disables screening, and publishes on
     assert.match(job(lock, 'intake'), /IGNORE_COMPLETED: \$\{\{ inputs.ignore_completed \}\}/);
 });
 
+test('compiled investigator only triggers on new comments and filters noncommands before runner allocation', () => {
+    const lock = workflow('issue-maintainer');
+    assert.match(lock, /^on:\r?\n  issue_comment:\r?\n    types:\r?\n      - created\r?\n\S/m);
+    const preActivation = job(lock, 'pre_activation').split(/\r?\n    runs-on:/)[0];
+    assert.match(preActivation, /github\.event\.comment\.author_association/);
+    assert.match(preActivation, /!github\.event\.issue\.pull_request &&/);
+    assert.match(preActivation, /github\.event\.comment\.body == '\/issue-investigate'/);
+    for (const newline of ['\\n', '\\r\\n']) {
+        assert.ok(preActivation.includes(`startsWith(github.event.comment.body, format('/issue-investigate{0}', fromJSON('"${newline}"')))`));
+    }
+    assert.doesNotMatch(job(lock, 'activation'), /check_daily_aic_workflow_guardrail\.cjs/);
+    assert.match(job(lock, 'agent'), /GH_AW_MAX_AI_CREDITS:.*GH_AW_DEFAULT_MAX_AI_CREDITS/);
+});
+
 test('compiled investigator retains read-only tools and its explicit detection-gated publisher', () => {
     const lock = workflow('issue-maintainer');
     const graph = JSON.parse(lock.match(/^# gh-aw-manifest: (.+)$/m)[1]);
