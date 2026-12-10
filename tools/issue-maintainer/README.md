@@ -158,7 +158,7 @@ an exit code of zero alone does not establish a completed handoff.
   distinguishing reproduction/error/context details, with no material
   contradiction. Read both reports, including discussion. Shared keywords or
   subsystem alone never suffice. Candidates can be open or closed, must predate
-  the new issue, and must have been created within the preceding **21 days**.
+  the new issue, and must have been created within the preceding **14 days**.
   At most three targets are mentioned. The comment calls out the shared behavior
   and matching details, asks for maintainer confirmation, and never closes.
 - **Reported regression:** the discussion explicitly reports previously working
@@ -293,7 +293,7 @@ Either input is optional: `until` defaults to now and `since` to 48 hours before
 selected range, including after edits. Failed reassessments remove those selected
 issues from the saved completion set; successful ones are recorded again.
 Invalid dates, reversed ranges, and future end times fail visibly.
-The duplicate-target cutoff remains 21 days before the current sweep, even for
+The duplicate-target cutoff remains 14 days before the current sweep, even for
 historical intake. Only unfinished issues are reconsidered automatically while
 they remain in the selected creation-time window.
 

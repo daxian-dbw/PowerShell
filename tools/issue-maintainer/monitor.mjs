@@ -85,7 +85,7 @@ export async function prepare(window, request = api, ledger = completedLedger(co
     assert.ok(complete, 'Issue intake exceeded 10,000 entries; use a narrower manual date range');
     return {
         schemaVersion: 1, repository, runId: process.env.GITHUB_RUN_ID,
-        startedAt: new Date(now).toISOString(), window, duplicateSince: new Date(now - 21 * day).toISOString(),
+        startedAt: new Date(now).toISOString(), window, duplicateSince: new Date(now - 14 * day).toISOString(),
         issues: selectIssues([...recent.values()], window, ledger.completed, ignoreCompleted)
             .filter(issue => String(issue.number) !== alertsIssue)
             .map(({ number, created_at }) => ({ number, created_at })),

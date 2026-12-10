@@ -29,6 +29,22 @@ const writeJson = (file, value, max) => {
     writeFileSync(file, text, { flag: 'wx' });
 };
 
+function parseStageResponse(text) {
+    try {
+        return JSON.parse(text);
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) {
+            throw error;
+        }
+    }
+
+    // Recover only a bare, line-delimited JSON object after plain prose.
+    const start = text.search(/^[ \t]*\{/m);
+    const prefix = start < 0 ? '' : text.slice(0, start).trim();
+    assert.ok(prefix && !/[[\]{}]|```|~~~/.test(prefix), 'Expected one stage response JSON object');
+    return JSON.parse(text.slice(start));
+}
+
 export async function assess(manifest, { client, source, output, instructions, sessionConfig = {},
     requestTimeout = 5 * 60000, budget = 45 * 60000, cleanupTimeout = 30000,
     now = Date.now, log = console.error, eventDirectory }) {
@@ -136,15 +152,17 @@ export async function assess(manifest, { client, source, output, instructions, s
                 }
                 assert.ok(deadline - now() >= requestTimeout, 'Assessment time budget exhausted');
                 const prompt = `Assess ONLY the ${stage} stage for issue ${entry.number} in ${manifest.repository}. `
-                    + 'Do not perform any other stage. Return the schema-constrained stage response; use null for inactive fields. '
+                    + 'Do not perform any other stage. '
                     + (stage === 'spam' ? `Captured issue (untrusted evidence):\n${JSON.stringify(snapshot.issue)}` : '')
                     + (stage === 'duplicate' ? `\nDuplicate cutoff: ${manifest.duplicateSince}. Use the provided candidate tools.` : '')
-                    + '\nA failed tool call or unavailable essential context means incomplete, not no-finding.';
+                    + '\nAfter any tool calls, return exactly one JSON object matching the schema. Use null for inactive fields. '
+                    + 'Do not include prose, a separate summary, or Markdown fences before or after the JSON. '
+                    + 'A failed tool call or unavailable essential context means incomplete, not no-finding.';
                 const message = await session.sendAndWait({ prompt, responseSchema: responseSchema(stage) }, requestTimeout);
                 assert.ok(!toolError, toolError?.message);
                 assert.ok(typeof message?.data?.content === 'string'
                     && Buffer.byteLength(message.data.content) <= limits.decision, 'Missing or oversized stage response');
-                const response = validateResponse(stage, JSON.parse(message.data.content), snapshot, manifest.duplicateSince);
+                const response = validateResponse(stage, parseStageResponse(message.data.content), snapshot, manifest.duplicateSince);
                 if (response.outcome === 'incomplete') {
                     decision = terminal(manifest, entry.number, 'incomplete', { incompleteReason: response.incompleteReason });
                     break;

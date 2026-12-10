@@ -208,7 +208,7 @@ quoted/code-block statements are not recognized. This conservative recognizer
 can miss differently worded confirmations.
 
 Duplicate candidates can be open or closed and must be older than the assessed
-issue, created within the preceding **21 days at sweep start**. A historical
+issue, created within the preceding **14 days at sweep start**. A historical
 manual intake does not move that candidate cutoff back in time.
 
 ### SDK driver and stage responses
@@ -279,9 +279,14 @@ respective finding object documented below. Negative and incomplete responses:
 All three root fields are required for provider-compatible strict JSON Schema;
 inactive fields use null. Final decision files omit inactive fields.
 Express the permitted variants using provider-supported strict JSON Schema and
-validate their conditional requirements again in the controller. An invalid or
-missing response, timeout, failed tool/search, or SDK error is never a negative
-finding: write an incomplete decision with a specific controller-generated
+validate their conditional requirements again in the controller. Each prompt
+asks for one JSON object with no surrounding prose or fences. The controller
+tries the full reply first, then accepts a single bare JSON object starting on
+its own line if it consumes the rest of the reply and the prose prefix contains
+no braces, square brackets, or Markdown fences. The recovered object must pass
+the same schema and evidence checks, and recovery never overrides a tool failure.
+An invalid or missing response, timeout, failed tool/search, or SDK error is
+never a negative finding: write an incomplete decision with a specific controller-generated
 reason and continue to the next issue. Technical diagnostics remain in Actions
 logs. No separate assessment-error file is needed.
 

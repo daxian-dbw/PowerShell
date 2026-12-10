@@ -25,7 +25,7 @@ const issue = {
 };
 const manifest = (numbers = [42]) => ({
     schemaVersion: 1, repository: 'owner/repo', runId: '123', startedAt: '2026-12-03T12:00:00Z',
-    duplicateSince: '2026-11-12T12:00:00Z',
+    duplicateSince: '2026-11-19T12:00:00Z',
     window: sweepWindow('', '', Date.parse('2026-12-03T12:00:00Z')),
     issues: numbers.map(number => ({ number, created_at: created })),
 });
@@ -95,6 +95,7 @@ test('sweep windows and newest-first intake preserve overlap, filtering, and for
         return issues;
     };
     const input = await prepare(manifest().window, request, { completed: { 129: created } });
+    assert.equal(Date.parse(input.startedAt) - Date.parse(input.duplicateSince), 14 * 24 * 60 * 60 * 1000);
     assert.equal(input.issues.length, 29);
     assert.deepEqual(Object.keys(input.issues[0]).sort(), ['created_at', 'number']);
     assert.equal((await prepare(manifest().window, request, { completed: { 129: created } }, true)).issues.length, 30);
@@ -159,10 +160,12 @@ test('read-only source service binds repository/window and enforces search/read 
     const service = sourceService(manifest(), async path => {
         if (path.startsWith('/search/issues?')) {
             queries++;
-            assert.ok(decodeURIComponent(path).includes('repo:owner/repo is:issue'));
-            return { total_count: 2, incomplete_results: false, items: [
+            assert.ok(decodeURIComponent(path).includes('repo:owner/repo is:issue created:>=2026-11-19'));
+            return { total_count: 4, incomplete_results: false, items: [
                 { ...issue, number: 40, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-12-02T10:00:00Z' },
                 { ...issue, number: 39, repository_url: 'https://api.github.com/repos/other/repo' },
+                { ...issue, number: 38, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-11-19T12:00:00Z' },
+                { ...issue, number: 37, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-11-19T11:59:59Z' },
             ] };
         }
         const number = Number(path.match(/\/issues\/(\d+)/)?.[1]);
@@ -173,7 +176,7 @@ test('read-only source service binds repository/window and enforces search/read 
     await service('load_issue', { issue: 42 });
     for (let count = 0; count < 4; count++) {
         assert.deepEqual((await service('search_candidates', { issue: 42, terms: '"ParameterBindingException"' }))
-            .map(item => item.number), [40]);
+            .map(item => item.number), [40, 38]);
     }
     await assert.rejects(service('search_candidates', { issue: 42, terms: 'binding' }), /budget exceeded/);
     assert.equal(queries, 4);
@@ -249,7 +252,8 @@ function fakeClient(handler) {
                 disconnect: async () => { active = false; },
                 sendAndWait: async options => {
                     prompts.push(options);
-                    return { data: { content: JSON.stringify(await handler(options, config, calls.length)) } };
+                    const reply = await handler(options, config, calls.length);
+                    return { data: { content: typeof reply === 'string' ? reply : JSON.stringify(reply) } };
                 },
             };
         },
@@ -464,6 +468,44 @@ test('known-duplicate shortcut returns no-finding after spam without duplicate o
     assert.deepEqual(assessmentReader(root, manifest())(42).decision, decision());
 });
 
+test('duplicate assessment recovers one trailing JSON result without accepting ambiguous or invalid replies', async t => {
+    const json = '{"outcome":"no-finding","finding":null,"incompleteReason":null}';
+    const first = 'Searches returned no candidates, and all four searches succeeded without errors, so no duplicate was found.';
+    const second = 'Four searches returned no candidates; the searches completed successfully with no matches.';
+    for (const [name, reply, expected] of [
+        ['issue 128 reply', `${first}\n\n${json}`, 'has-finding'],
+        ['issue 124 reply', `${second}\n\n${json}`, 'has-finding'],
+        ['prose only', first, 'incomplete'],
+        ['multiple objects', `${first}\n${json}\n${json}`, 'incomplete'],
+        ['truncated JSON array', `${first}\n[\n${json}`, 'incomplete'],
+        ['truncated JSON array with an earlier element', `Summary:\n[null,\n${json}`, 'incomplete'],
+        ['fenced object', `${first}\n\`\`\`json\n${json}\n\`\`\``, 'incomplete'],
+        ['trailing prose', `${first}\n${json}\nDone.`, 'incomplete'],
+        ['invalid schema', `${first}\n{"outcome":"no-finding"}`, 'incomplete'],
+        ['unverified duplicate evidence', `${first}\n${JSON.stringify(response('has-finding', duplicate()))}`, 'incomplete'],
+    ]) {
+        await t.test(name, async t => {
+            const output = workspace(t);
+            const input = manifest();
+            const client = fakeClient(async (options, config) => {
+                if (options.prompt.includes('ONLY the duplicate')) {
+                    await config.tools[0].handler({ terms: 'matching symptom' });
+                    return reply;
+                }
+                return options.prompt.includes('ONLY the regression') ? response('has-finding', regression()) : response();
+            });
+            await assess(input, { client, source: (name, args) => name === 'search_candidates' ? [] : defaultSource(name, args),
+                output, instructions: '', log: () => {} });
+            const { decision } = assessmentReader(output, input)(42);
+            assert.equal(decision.checks, expected);
+            assert.equal(client.calls[0].prompts.length, expected === 'incomplete' ? 2 : 3);
+            if (expected === 'has-finding') {
+                assert.deepEqual(decision.regression, regression());
+            }
+        });
+    }
+});
+
 test('malformed output, failed source/tools, SDK errors, and explicit incomplete stop only that issue', async t => {
     for (const failure of ['source', 'invalid', 'tool', 'sdk', 'incomplete']) {
         const output = join(workspace(t), 'assessments');
@@ -477,7 +519,7 @@ test('malformed output, failed source/tools, SDK errors, and explicit incomplete
                 }
                 if (failure === 'tool') {
                     await assert.rejects(config.tools[0].handler({ terms: 'anything' }), /only available/);
-                    return response();
+                    return `No finding.\n${JSON.stringify(response())}`;
                 }
                 return response('incomplete', null, 'Essential context is unavailable');
             }
@@ -492,6 +534,9 @@ test('malformed output, failed source/tools, SDK errors, and explicit incomplete
         const reader = assessmentReader(output, manifest([43, 42]));
         assert.equal(reader(43).decision.checks, 'incomplete', failure);
         assert.ok(reader(43).decision.incompleteReason.length >= 12);
+        if (failure === 'tool') {
+            assert.match(reader(43).decision.incompleteReason, /only available during duplicate assessment/);
+        }
         assert.equal(reader(42).decision.checks, 'no-finding');
         if (failure !== 'source') {
             assert.equal(client.calls[0].prompts.length, 1);
