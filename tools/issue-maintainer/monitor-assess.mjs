@@ -36,6 +36,7 @@ export async function assess(manifest, { client, source, output, instructions, s
     const deadline = now() + budget;
     let bytes = 0;
     let failures = 0;
+    let processed = 0;
     for (const entry of manifest.issues) {
         if (deadline - now() < requestTimeout + 60000 || bytes + limits.snapshot + limits.decision > limits.artifact) {
             log('Monitor budget reached; remaining issues are unfinished.');
@@ -176,20 +177,21 @@ export async function assess(manifest, { client, source, output, instructions, s
         }
         writeJson(join(directory, 'decision.json'), decision, limits.decision);
         bytes += Buffer.byteLength(JSON.stringify(decision, null, 2));
+        processed++;
         failures += Number(decision.checks === 'incomplete');
         if (cleanupFailed) {
             log('Stopping assessment: session cleanup could not be confirmed.');
             break;
         }
     }
-    return { failures };
+    return { failures, processed };
 }
 
-export async function connectSource(server, payloadDirectory = '/tmp/gh-aw/mcp-payloads') {
+async function connectGateway(server) {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
     const { SSEClientTransport } = await import('@modelcontextprotocol/sdk/client/sse.js');
-    assert.ok(server && ['http', 'sse'].includes(server.type), 'Generated monitor-source gateway is required');
+    assert.ok(server && ['http', 'sse'].includes(server.type), 'Generated MCP gateway is required');
     const client = new Client({ name: 'issue-monitor-controller', version: '1.0.0' });
     const Transport = server.type === 'http' ? StreamableHTTPClientTransport : SSEClientTransport;
     try {
@@ -205,8 +207,31 @@ export async function connectSource(server, payloadDirectory = '/tmp/gh-aw/mcp-p
     }
     return {
         close: () => client.close(),
+        call: (name, args) => client.callTool({ name, arguments: args }, undefined, { timeout: 90000 }),
+    };
+}
+
+export async function reportAssessment(server, { processed, failures }, total) {
+    const remaining = total - processed;
+    const unfinished = failures > 0 || remaining > 0;
+    const summary = `Monitor assessment handoff: ${processed}/${total} issue(s) processed, `
+        + `${failures} incomplete, ${remaining} unstarted. Issue actions belong to the separate publisher.`;
+    const gateway = await connectGateway(server);
+    try {
+        const result = await gateway.call(unfinished ? 'report_incomplete' : 'noop',
+            unfinished ? { reason: summary } : { message: summary });
+        assert.ok(!result.isError, `Assessment completion report failed: ${result.content?.[0]?.text ?? 'unknown error'}`);
+    } finally {
+        await within(() => gateway.close(), 30000);
+    }
+}
+
+export async function connectSource(server, payloadDirectory = '/tmp/gh-aw/mcp-payloads') {
+    const gateway = await connectGateway(server);
+    return {
+        close: gateway.close,
         call: async (name, args) => {
-            const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 90000 });
+            const result = await gateway.call(name, args);
             const parse = result => {
                 assert.ok(!result.isError, `Source operation ${name} failed: ${result.content?.[0]?.text ?? 'unknown error'}`);
                 const text = result.content?.filter(item => item.type === 'text').map(item => item.text).join('');
@@ -272,16 +297,17 @@ async function main() {
         workingDirectory,
         logLevel: levels.includes(process.env.COPILOT_SDK_LOG_LEVEL) ? process.env.COPILOT_SDK_LOG_LEVEL : 'warning',
     });
+    let result;
     try {
         await within(() => client.start(), 60000);
-        const { failures } = await assess(manifest, {
+        result = await assess(manifest, {
             client, source: source.call, output,
             instructions: readFileSync(process.env.GH_AW_PROMPT, 'utf8'),
             sessionConfig: { model, providers: provider.providers, models: provider.models, workingDirectory },
             requestTimeout: positiveInt(process.env.COPILOT_SDK_SEND_TIMEOUT_MS, 300000),
             eventDirectory: '/tmp/gh-aw/sandbox/agent/logs/copilot-session-state',
         });
-        console.log(`Monitor assessment finished; ${failures} incomplete issue(s).`);
+        console.log(`Monitor assessment finished; ${result.failures} incomplete issue(s).`);
     } finally {
         try {
             const errors = await within(() => client.stop(), 30000);
@@ -290,6 +316,7 @@ async function main() {
             await within(() => source.close(), 30000);
         }
     }
+    await reportAssessment(servers.safeoutputs, result, manifest.issues.length);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

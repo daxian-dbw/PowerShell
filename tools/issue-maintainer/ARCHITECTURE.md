@@ -184,6 +184,15 @@ evidence as a negative. Ambiguous spam is not a positive finding and may still
 allow duplicate assessment when the spam check was adequately performed.
 The controller, not a final model summary, enforces these branches.
 
+The controller counts saved decisions and incomplete outcomes. After SDK and
+source connections close successfully, it reports one terminal status directly
+to the generated `safeoutputs` gateway, never exposing that gateway to the
+model. All issues assessed without incompletes (or an empty intake) produce
+`noop`; incomplete or unstarted issues produce `report_incomplete`. This status
+acknowledges the assessment handoff, not publication success. The separate
+publisher remains responsible for issue actions and its own failure status.
+Missing or failed terminal reporting is not treated as successful completion.
+
 After a negative spam check, the controller recognizes an already-known
 duplicate from the captured `Resolution-Duplicate` label or verifies a duplicate
 confirmation and the human author's repository write/maintain/admin permission.
