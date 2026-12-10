@@ -282,11 +282,11 @@ Express the permitted variants using provider-supported strict JSON Schema and
 validate their conditional requirements again in the controller. Each prompt
 asks for one JSON object with no surrounding prose or fences. The controller
 tries the full reply first, then accepts a single bare JSON object starting on
-its own line after prose only if it consumes the rest of the reply. The recovered
-object must pass the same schema and evidence checks, and recovery never
-overrides a tool failure. An invalid or missing response, timeout, failed
-tool/search, or SDK error is never a negative
-finding: write an incomplete decision with a specific controller-generated
+its own line if it consumes the rest of the reply and the prose prefix contains
+no braces, square brackets, or Markdown fences. The recovered object must pass
+the same schema and evidence checks, and recovery never overrides a tool failure.
+An invalid or missing response, timeout, failed tool/search, or SDK error is
+never a negative finding: write an incomplete decision with a specific controller-generated
 reason and continue to the next issue. Technical diagnostics remain in Actions
 logs. No separate assessment-error file is needed.
 

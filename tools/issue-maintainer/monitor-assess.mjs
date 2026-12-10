@@ -41,7 +41,7 @@ function parseStageResponse(text) {
     // Recover only a bare, line-delimited JSON object after plain prose.
     const start = text.search(/^[ \t]*\{/m);
     const prefix = start < 0 ? '' : text.slice(0, start).trim();
-    assert.ok(prefix && !/[{}]|```|~~~|^\[|\[$/.test(prefix), 'Expected one stage response JSON object');
+    assert.ok(prefix && !/[[\]{}]|```|~~~/.test(prefix), 'Expected one stage response JSON object');
     return JSON.parse(text.slice(start));
 }
 

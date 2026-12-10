@@ -478,6 +478,7 @@ test('duplicate assessment recovers one trailing JSON result without accepting a
         ['prose only', first, 'incomplete'],
         ['multiple objects', `${first}\n${json}\n${json}`, 'incomplete'],
         ['truncated JSON array', `${first}\n[\n${json}`, 'incomplete'],
+        ['truncated JSON array with an earlier element', `Summary:\n[null,\n${json}`, 'incomplete'],
         ['fenced object', `${first}\n\`\`\`json\n${json}\n\`\`\``, 'incomplete'],
         ['trailing prose', `${first}\n${json}\nDone.`, 'incomplete'],
         ['invalid schema', `${first}\n{"outcome":"no-finding"}`, 'incomplete'],
