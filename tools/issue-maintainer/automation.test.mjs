@@ -25,7 +25,7 @@ const issue = {
 };
 const manifest = (numbers = [42]) => ({
     schemaVersion: 1, repository: 'owner/repo', runId: '123', startedAt: '2026-12-03T12:00:00Z',
-    duplicateSince: '2026-11-12T12:00:00Z',
+    duplicateSince: '2026-11-19T12:00:00Z',
     window: sweepWindow('', '', Date.parse('2026-12-03T12:00:00Z')),
     issues: numbers.map(number => ({ number, created_at: created })),
 });
@@ -95,6 +95,7 @@ test('sweep windows and newest-first intake preserve overlap, filtering, and for
         return issues;
     };
     const input = await prepare(manifest().window, request, { completed: { 129: created } });
+    assert.equal(Date.parse(input.startedAt) - Date.parse(input.duplicateSince), 14 * 24 * 60 * 60 * 1000);
     assert.equal(input.issues.length, 29);
     assert.deepEqual(Object.keys(input.issues[0]).sort(), ['created_at', 'number']);
     assert.equal((await prepare(manifest().window, request, { completed: { 129: created } }, true)).issues.length, 30);
@@ -159,10 +160,12 @@ test('read-only source service binds repository/window and enforces search/read 
     const service = sourceService(manifest(), async path => {
         if (path.startsWith('/search/issues?')) {
             queries++;
-            assert.ok(decodeURIComponent(path).includes('repo:owner/repo is:issue'));
-            return { total_count: 2, incomplete_results: false, items: [
+            assert.ok(decodeURIComponent(path).includes('repo:owner/repo is:issue created:>=2026-11-19'));
+            return { total_count: 4, incomplete_results: false, items: [
                 { ...issue, number: 40, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-12-02T10:00:00Z' },
                 { ...issue, number: 39, repository_url: 'https://api.github.com/repos/other/repo' },
+                { ...issue, number: 38, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-11-19T12:00:00Z' },
+                { ...issue, number: 37, repository_url: 'https://api.github.com/repos/owner/repo', created_at: '2026-11-19T11:59:59Z' },
             ] };
         }
         const number = Number(path.match(/\/issues\/(\d+)/)?.[1]);
@@ -173,7 +176,7 @@ test('read-only source service binds repository/window and enforces search/read 
     await service('load_issue', { issue: 42 });
     for (let count = 0; count < 4; count++) {
         assert.deepEqual((await service('search_candidates', { issue: 42, terms: '"ParameterBindingException"' }))
-            .map(item => item.number), [40]);
+            .map(item => item.number), [40, 38]);
     }
     await assert.rejects(service('search_candidates', { issue: 42, terms: 'binding' }), /budget exceeded/);
     assert.equal(queries, 4);

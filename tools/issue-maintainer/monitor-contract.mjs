@@ -68,7 +68,7 @@ export function validateFinding(stage, finding, snapshot, duplicateSince) {
             const target = snapshot.candidates.find(item => item.number === match.issue);
             assert.ok(target && !target.pull_request && Date.parse(target.created_at) >= Date.parse(duplicateSince)
                 && Date.parse(target.created_at) < Date.parse(snapshot.issue.created_at),
-            'Duplicate target is outside the three-week window or was not captured');
+            'Duplicate target is outside the duplicate search window or was not captured');
             quote(match.targetEvidence, sourceText(target));
         }
     } else {

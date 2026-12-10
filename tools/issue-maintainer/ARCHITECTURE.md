@@ -208,7 +208,7 @@ quoted/code-block statements are not recognized. This conservative recognizer
 can miss differently worded confirmations.
 
 Duplicate candidates can be open or closed and must be older than the assessed
-issue, created within the preceding **21 days at sweep start**. A historical
+issue, created within the preceding **14 days at sweep start**. A historical
 manual intake does not move that candidate cutoff back in time.
 
 ### SDK driver and stage responses
