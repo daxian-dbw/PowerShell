@@ -55,16 +55,16 @@ export function sweepWindow(since = '', until = '', now = Date.now()) {
     return { since: new Date(start).toISOString(), until: new Date(end).toISOString() };
 }
 
-export function selectIssues(issues, window, completed = {}, ignoreCompleted = false) {
+export function selectIssues(issues, window, completed = {}, reassessCompleted = false) {
     return issues.filter(issue => !issue.pull_request && issue.state === 'open'
-        && (ignoreCompleted || !Object.hasOwn(completed, issue.number))
+        && (reassessCompleted || !Object.hasOwn(completed, issue.number))
         && Date.parse(issue.created_at) >= Date.parse(window.since)
         && Date.parse(issue.created_at) <= Date.parse(window.until))
         .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.number - a.number);
 }
 
 export async function prepare(window, request = api, ledger = completedLedger(context().repository),
-    ignoreCompleted = false, alertsIssue = '') {
+    reassessCompleted = false, alertsIssue = '') {
     const { repository } = context();
     const now = Date.now();
     const recent = new Map();
@@ -86,7 +86,7 @@ export async function prepare(window, request = api, ledger = completedLedger(co
     return {
         schemaVersion: 1, repository, runId: process.env.GITHUB_RUN_ID,
         startedAt: new Date(now).toISOString(), window, duplicateSince: new Date(now - 14 * day).toISOString(),
-        issues: selectIssues([...recent.values()], window, ledger.completed, ignoreCompleted)
+        issues: selectIssues([...recent.values()], window, ledger.completed, reassessCompleted)
             .filter(issue => String(issue.number) !== alertsIssue)
             .map(({ number, created_at }) => ({ number, created_at })),
     };
@@ -262,7 +262,7 @@ async function main() {
             existsSync('monitor-completed.json') ? readFileSync('monitor-completed.json', 'utf8') : undefined);
         writeFileSync('monitor-completed.json', JSON.stringify(ledger, null, 2));
         const manifest = await prepare(sweepWindow(process.env.SWEEP_SINCE, process.env.SWEEP_UNTIL),
-            api, ledger, process.env.IGNORE_COMPLETED === 'true', process.env.ISSUE_MONITOR_ALERTS_ISSUE);
+            api, ledger, process.env.REASSESS_COMPLETED === 'true', process.env.ISSUE_MONITOR_ALERTS_ISSUE);
         writeFileSync('monitor-input.json', JSON.stringify(manifest, null, 2));
     } else if (process.argv[2] === 'apply') {
         const manifest = read('monitor-input.json');

@@ -119,8 +119,9 @@ concerns. The investigator uses a detection-gated safe-output path.
 - Optional manual `since` and `until` inputs are inclusive UTC ISO timestamps.
   `until` defaults to now; `since` defaults to 48 hours before `until`.
   Invalid calendar dates, reversed ranges, and future end times are rejected.
-- `ignore_completed: true` bypasses the ledger for the selected range. Later
-  edits do not automatically invalidate a recorded completion.
+- `reassess_completed` defaults to `false`, so intake skips completed issues.
+  Set it to `true` to reassess eligible issues despite recorded completions.
+  Later edits do not automatically invalidate a recorded completion.
 - The REST reader lists issues with `state=all`, descending creation time, and
   excludes PRs and closed issues from assessment. It stops after reaching older
   entries or the final page. Incomplete retrieval after 100 pages of 100 fails.
@@ -529,7 +530,7 @@ when another issue fails, writes the ledger before exiting with an issue-error
 status, and the cache save step runs after partial failure. Closed live issues
 are skipped rather than recorded.
 
-With `ignore_completed`, each selected issue's old entry is removed before
+With `reassess_completed: true`, each selected issue's old entry is removed before
 reassessment and added again only on full success. An incomplete/failed forced
 reassessment therefore leaves it eligible for another sweep.
 Completion is saved **before and independently of digest publication**; notification

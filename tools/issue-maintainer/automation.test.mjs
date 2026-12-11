@@ -932,7 +932,8 @@ test('compiled monitor pins the SDK driver, disables screening, and publishes on
     assert.match(notification, /GH_TOKEN: \$\{\{ github.token \}\}/);
     assert.match(notification, /ISSUE_MONITOR_ALERTS_ISSUE: \$\{\{ vars.ISSUE_MONITOR_ALERTS_ISSUE \}\}/);
     assert.doesNotMatch(notification, /environment:|secrets\.|COPILOT_GITHUB_TOKEN|webhook/i);
-    assert.match(job(lock, 'intake'), /IGNORE_COMPLETED: \$\{\{ inputs.ignore_completed \}\}/);
+    assert.match(lock, /^      reassess_completed:\r?\n        default: false\r?\n        description: [^\r\n]+\r?\n        type: boolean$/m);
+    assert.match(job(lock, 'intake'), /REASSESS_COMPLETED: \$\{\{ inputs.reassess_completed \}\}/);
 });
 
 test('compiled investigator only triggers on new comments and filters noncommands before runner allocation', () => {
