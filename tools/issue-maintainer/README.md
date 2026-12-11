@@ -289,8 +289,9 @@ until: 2026-12-02T00:00:00Z
 ```
 
 Either input is optional: `until` defaults to now and `since` to 48 hours before
-`until`. Set **`ignore_completed: true`** to reassess completed issues in the
-selected range, including after edits. Failed reassessments remove those selected
+`until`. **`reassess_completed` defaults to `false`**, so completed issues are
+skipped. Set it to `true` to reassess eligible issues in the selected range,
+including after edits. Failed reassessments remove those selected
 issues from the saved completion set; successful ones are recorded again.
 Invalid dates, reversed ranges, and future end times fail visibly.
 The duplicate-target cutoff remains 14 days before the current sweep, even for

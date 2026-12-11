@@ -14,7 +14,7 @@ on:
         description: "Optional inclusive end (UTC ISO timestamp); defaults to now."
         type: string
         required: false
-      ignore_completed:
+      reassess_completed:
         description: "Reassess selected issues even if all checks previously completed."
         type: boolean
         default: false
@@ -84,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SWEEP_SINCE: ${{ inputs.since }}
           SWEEP_UNTIL: ${{ inputs.until }}
-          IGNORE_COMPLETED: ${{ inputs.ignore_completed }}
+          REASSESS_COMPLETED: ${{ inputs.reassess_completed }}
           ISSUE_MONITOR_ALERTS_ISSUE: ${{ vars.ISSUE_MONITOR_ALERTS_ISSUE }}
         run: node tools/issue-maintainer/monitor.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
