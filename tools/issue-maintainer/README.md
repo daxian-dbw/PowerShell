@@ -11,7 +11,7 @@ comment events nor gains permission to change upstream issues.
 
 | Workflow | Trigger | Work and external effects |
 | --- | --- | --- |
-| Issue monitor | 05:17 and 17:17 UTC daily, or manual dispatch | Shallow intake; potential-duplicate comments, reported-regression labels, unmistakable-spam closure; digest comments on a dedicated alerts issue |
+| Issue monitor | 02:17 and 14:17 UTC daily (6:17 PM and 6:17 AM PST), or manual dispatch | Shallow intake; potential-duplicate comments, reported-regression labels, unmistakable-spam closure; digest comments on a dedicated alerts issue |
 | Issue investigator | A maintainer's `/issue-investigate` issue comment | Read-only source/test/history and online documentation analysis; a plain-language public investigation report |
 
 Neither agent edits source, opens PRs, assigns people, or automatically closes

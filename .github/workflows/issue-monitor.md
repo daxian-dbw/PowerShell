@@ -3,7 +3,7 @@ name: Issue monitor
 description: Sweep new issues twice daily for strong duplicate matches, reported regressions, and unmistakable spam.
 on:
   schedule:
-    - cron: "17 5,17 * * *"
+    - cron: "17 2,14 * * *"
   workflow_dispatch:
     inputs:
       since:
