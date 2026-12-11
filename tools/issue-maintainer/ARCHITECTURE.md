@@ -109,7 +109,8 @@ concerns. The investigator uses a detection-gated safe-output path.
 
 ### Scheduling and intake
 
-- Cron is `17 5,17 * * *`: 05:17 and 17:17 UTC; GitHub may delay execution.
+- Cron is `17 2,14 * * *`: 02:17 and 14:17 UTC (6:17 PM and 6:17 AM PST,
+  respectively); GitHub may delay execution.
 - Intake runs only on the hosting repository's default branch.
 - The configured alerts issue is excluded from intake, including forced reassessment.
 - Workflow concurrency group `issue-monitor` serializes runs without cancelling
