@@ -63,6 +63,11 @@ namespace Microsoft.PowerShell
                 System.Diagnostics.Debugger.Break();
             }
 #endif
+            if (GitStartupFastPath.TryRun(args, out int gitExitCode))
+            {
+                return gitExitCode;
+            }
+
             // Warm up some components concurrently on background threads.
             EarlyStartup.Init();
 

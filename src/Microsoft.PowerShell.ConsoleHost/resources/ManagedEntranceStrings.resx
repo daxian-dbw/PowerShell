@@ -132,6 +132,15 @@
   <data name="ShellBannerRLMode" xml:space="preserve">
     <value>[Restricted Language Mode]</value>
   </data>
+  <data name="GitFastPathUnterminatedQuote" xml:space="preserve">
+    <value>The Git command contains an unterminated quote.</value>
+  </data>
+  <data name="GitFastPathNotFound" xml:space="preserve">
+    <value>The Git executable was not found on PATH.</value>
+  </data>
+  <data name="GitFastPathLaunchFailed" xml:space="preserve">
+    <value>Could not start Git at '{0}': {1}</value>
+  </data>
   <data name="UsageHelp" xml:space="preserve">
     <value>Usage: pwsh[.exe] [-Login] [[-File] &lt;filePath&gt; [args]]
                   [-Command { - | &lt;script-block&gt; [-args &lt;arg-array&gt;]

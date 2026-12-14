@@ -35,6 +35,28 @@ System.Management.Automation.ActionPreference
 System.Management.Automation.AliasAttribute
 ```
 
+## Prototype: direct Git startup
+
+`pwsh -NoProfile -Command 'git --version'` runs the Git executable without
+initializing the PowerShell engine or a runspace. The full `-NoProfile` and
+`-Command` switches must appear first and in that order (switch case does not
+matter). After normal command-line argument joining, the command must begin
+with the exact, case-sensitive prefix `git `, including the space. Startup
+policies that restrict commands or require a configured session still take
+precedence.
+
+The rest of the command is split on whitespace outside single or double
+quotes. Quotes group text and are removed; backslashes and backticks are
+literal. PowerShell does not resolve aliases or functions, expand variables,
+or interpret operators such as `|`, `>`, and `;`. Use an ordinary startup form
+such as `pwsh -NoProfile -c 'git --version | Out-String'` for PowerShell syntax.
+
+The prototype looks for `git.exe` on Windows or executable `git` on Unix in
+`PATH` order, without implicitly searching the current directory. Git inherits
+the standard streams, and `pwsh` returns Git's exit code unchanged. An
+unterminated quote, a missing executable, or a launch failure is reported on
+stderr with status 64, 127, or 126, respectively.
+
 ## Special Hosting Scenario For Native Host
 
 There is a special hosting scenario for native hosts,
