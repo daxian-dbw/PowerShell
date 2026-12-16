@@ -937,7 +937,7 @@ test('compiled monitor pins the SDK driver, disables screening, and publishes on
 });
 
 test('compiled investigator only triggers on new comments and filters noncommands before runner allocation', () => {
-    const lock = workflow('issue-maintainer');
+    const lock = workflow('issue-investigator');
     assert.match(lock, /^on:\r?\n  issue_comment:\r?\n    types:\r?\n      - created\r?\n\S/m);
     const preActivation = job(lock, 'pre_activation').split(/\r?\n    runs-on:/)[0];
     assert.match(preActivation, /github\.event\.comment\.author_association/);
@@ -951,7 +951,7 @@ test('compiled investigator only triggers on new comments and filters noncommand
 });
 
 test('compiled investigator retains read-only tools and its explicit detection-gated publisher', () => {
-    const lock = workflow('issue-maintainer');
+    const lock = workflow('issue-investigator');
     const graph = JSON.parse(lock.match(/^# gh-aw-manifest: (.+)$/m)[1]);
     assert.deepEqual(graph.mcp_servers.find(server => server.name === 'microsoftdocs').tools.sort(),
         ['microsoft_docs_fetch', 'microsoft_docs_search']);

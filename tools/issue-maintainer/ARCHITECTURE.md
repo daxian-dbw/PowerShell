@@ -56,9 +56,9 @@ Paths are relative to the repository root.
 | [`.github/skills/issue-monitor/SKILL.md`](../../.github/skills/issue-monitor/SKILL.md) | Focused stage guidance and strict stage-response examples |
 | [`.github/skills/issue-investigation/SKILL.md`](../../.github/skills/issue-investigation/SKILL.md) | Interactive questions, clarification, routing, and requested static investigation; context-specific reporting |
 | [`.github/workflows/issue-monitor.md`](../../.github/workflows/issue-monitor.md) | Sequential SDK assessment, source-service gateway, one file-consuming publisher, and notification |
-| [`.github/workflows/issue-maintainer.md`](../../.github/workflows/issue-maintainer.md) | Investigator configuration, authorization, Learn MCP, and publication |
+| [`.github/workflows/issue-investigator.md`](../../.github/workflows/issue-investigator.md) | Investigator configuration, authorization, Learn MCP, and publication |
 | [`.github/workflows/issue-monitor.lock.yml`](../../.github/workflows/issue-monitor.lock.yml) | Generated executable monitor |
-| [`.github/workflows/issue-maintainer.lock.yml`](../../.github/workflows/issue-maintainer.lock.yml) | Generated executable investigator |
+| [`.github/workflows/issue-investigator.lock.yml`](../../.github/workflows/issue-investigator.lock.yml) | Generated executable investigator |
 | [`.github/aw/actions-lock.json`](../../.github/aw/actions-lock.json) | Compiler action-resolution bookkeeping |
 | [`github.mjs`](github.mjs) | Repository context, REST/pagination, output approval, provenance, comment replay checks, and maintainer authorization |
 | [`monitor.mjs`](monitor.mjs) | Date-window intake, completion ledger validation/pruning, independent issue actions, per-run results/digest, and bounded alerts-issue comment publication |
@@ -745,8 +745,8 @@ but escape/control their presentation in public comments and notifications.
 ```powershell
 npm ci --prefix tools\issue-maintainer --ignore-scripts --no-audit --no-fund
 node --test tools\issue-maintainer\automation.test.mjs
-gh aw compile issue-monitor issue-maintainer --strict --no-check-update --no-emit
-gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-maintainer.md .github\workflows\issue-monitor.lock.yml .github\workflows\issue-maintainer.lock.yml --rules=
+gh aw compile issue-monitor issue-investigator --strict --no-check-update --no-emit
+gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-investigator.md .github\workflows\issue-monitor.lock.yml .github\workflows\issue-investigator.lock.yml --rules=
 gh aw mcp list-tools issue-maintainer --server microsoftdocs
 git --no-pager diff --check
 ```
