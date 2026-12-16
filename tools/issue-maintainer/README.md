@@ -404,9 +404,9 @@ From the repository root:
 
 ```powershell
 npm ci --prefix tools\issue-maintainer --ignore-scripts --no-audit --no-fund
-gh aw compile issue-monitor issue-maintainer --strict --no-check-update
+gh aw compile issue-monitor issue-investigator --strict --no-check-update
 node --test tools\issue-maintainer\automation.test.mjs
-gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-maintainer.md --rules=
+gh aw lint .github\workflows\issue-monitor.md .github\workflows\issue-investigator.md --rules=
 ```
 
 Node.js 20.19+ is required. The driver and tests use the locked SDK/MCP packages;
